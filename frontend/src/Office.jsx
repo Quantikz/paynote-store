@@ -1,3 +1,4 @@
+import { install, useInstall } from './install.js'
 import { useEffect, useState } from 'react'
 import * as c from './core.js'
 import { act, api, forget, getMeta, goOnline, hashPin, hasServer, newSalt, replaceShop, sendReset, sync, useStore } from './store.js'
@@ -214,10 +215,16 @@ export function Settings({ s, me, say }) {
     <div className="cols"><section className="card"><h2>Categories</h2><div className="chips">{s.shop.cats.map((x) => <button key={x} className="chip" aria-label={`Remove ${x}`} onClick={() => cats({ dropCat: x })}>{x}<Icon d={I.x} s={16} /></button>)}</div><form className="join" onSubmit={(e) => { e.preventDefault(); const v = cat.trim(); if (v && v !== 'All' && !s.shop.cats.includes(v)) cats({ addCat: v }); setCat('') }}><input id="newcat" aria-label="New category" placeholder="New category" maxLength={24} value={cat} onChange={(e) => setCat(e.target.value)} /><button className="btn grey">Add</button></form></section>
       <section className="card"><h2>Second screen for customers</h2><p>Open this in another window on the same computer and turn it to face the customer.</p><a className="btn grey full" href="#display" target="_blank" rel="noopener">Open customer screen</a></section></div>
     <Online {...{ s, say }} />
+    <InstallCard />
     <Link {...{ s, me, say }} />
     <section className="card"><h2>Backup file</h2><p className="pad">{meta ? 'Your shop is kept on the server. You can still download a copy.' : 'Download a copy every day and keep it somewhere else. Clearing browser data or losing the device loses the shop book.'} Anyone with the file can read it.</p><div className="trio"><button className="btn yellow" onClick={() => download(`paynote-backup-${new Date().toLocaleDateString('en-CA')}.json`, JSON.stringify(s), 'application/json')}>Download backup</button>{!meta && <label className="btn grey">Restore a backup<input type="file" accept=".json,application/json" onChange={restore} /></label>}</div></section>
     {file && <Sheet title="Replace this shop?" onClose={() => setFile(null)}><p>The backup is for <b>{file.shop.name}</b>, with {file.products.length} products and {file.sales.length} sales. It will replace everything on this device now. This cannot be undone.</p><button className="btn red full tall" onClick={async () => { try { await replaceShop(file); location.reload() } catch (e) { say(e.message) } }}>Replace everything</button></Sheet>}
   </>
+}
+
+function InstallCard() {
+  const { prompt, installed } = useInstall()
+  return <section className="card"><h2>{installed ? 'Paynote is installed here' : 'Install Paynote on this device'}</h2><p className="pad">{installed ? 'Put it on another phone, tablet or computer from the install page.' : 'It opens from its own icon like any other app. It works on Android, iPhone, iPad and computers.'}</p><div className="trio">{prompt && !installed && <button className="btn yellow" onClick={install}>Install now</button>}<a className="btn grey" href="/install">{installed ? 'Open the install page' : 'Show me how'}</a></div></section>
 }
 
 function Link({ s, me, say }) {

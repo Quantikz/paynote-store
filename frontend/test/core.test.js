@@ -20,7 +20,7 @@ test('totals, kilo lines, VAT inside the price, discounts', () => {
 test('shop links are tidy and never take a page the site needs', () => {
   assert.equal(c.slugFor('Musa & Sons Stores!'), 'musa-sons-stores'); assert.equal(c.slugFor('Pay'), 'pay-shop');
   for (const n of ['Admin', 'A', '', '---', 'x'.repeat(80), 'Store']) assert.ok(c.slugOk(c.slugFor(n)), n + ' > ' + c.slugFor(n))
-  for (const v of ['api', 'login', 'sw.js', '-a-', 'ab', 'Musa', 'a b c', 'a/b', undefined]) assert.ok(!c.slugOk(v), String(v))
+  for (const v of ['api', 'login', 'install', 'sw.js', '-a-', 'ab', 'Musa', 'a b c', 'a/b', undefined]) assert.ok(!c.slugOk(v), String(v))
 })
 test('only cash can give change', () => {
   assert.deepEqual(c.addPay([], 'Card', 5000, 1000), [{ m: 'Card', a: 1000 }])

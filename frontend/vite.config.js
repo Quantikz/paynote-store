@@ -14,6 +14,10 @@ export default defineConfig({
       manifest: {
         name: 'Paynote', short_name: 'Paynote', id: '/?pwa=true', start_url: '/', scope: '/', display: 'standalone',
         description: 'Point of sale for supermarkets and shops', theme_color: '#eef1ef', background_color: '#eef1ef',
+        screenshots: [
+          { src: '/shot-phone.jpg', sizes: '780x1688', type: 'image/jpeg', form_factor: 'narrow', label: 'Selling on a phone' },
+          { src: '/shot-computer.jpg', sizes: '1366x860', type: 'image/jpeg', form_factor: 'wide', label: 'Selling on a computer' },
+        ],
         icons: [
           { src: '/icon-192.png', sizes: '192x192', type: 'image/png' },
           { src: '/icon-512.png', sizes: '512x512', type: 'image/png' },
