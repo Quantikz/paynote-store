@@ -1,10 +1,11 @@
 import { existsSync, readFileSync } from 'node:fs'
 import Fastify from 'fastify'
 import fastifyStatic from '@fastify/static'
-import { checkBackup } from '../../frontend/src/core.js'
+import { checkBackup, priceOrder, publicProduct, SLUG } from '../../frontend/src/core.js'
 import { checkPassword, hashPassword, hashToken, limiter, newToken } from './auth.js'
 import { tx } from './db.js'
-import { changes, importShop, lockShop, runOps, saveShop } from './sync.js'
+import { randomInt } from 'node:crypto'
+import { changes, importShop, lockShop, runOps, saveShop, some, write } from './sync.js'
 
 const bad = (code, message) => Object.assign(new Error(message), { statusCode: code, friendly: true })
 const str = (max, min = 1) => ({ type: 'string', minLength: min, maxLength: max })
@@ -13,13 +14,14 @@ const body = (properties, required = Object.keys(properties)) => ({ schema: { bo
 const UUID = '^[0-9a-f-]{36}$'
 
 export function buildApp({ pool, dist, trustProxy = false, logger = false }) {
-  const app = Fastify({ trustProxy, logger, bodyLimit: 1024 * 1024 * 4 })
-  const byEmail = limiter(10, 15 * 60e3), byIp = limiter(40, 15 * 60e3), signups = limiter(10, 60 * 60e3)
+  const app = Fastify({ routerOptions: { maxParamLength: 100 }, trustProxy, logger, bodyLimit: 1024 * 1024 * 4 })
+  const byEmail = limiter(10, 15 * 60e3), byIp = limiter(40, 15 * 60e3), signups = limiter(10, 60 * 60e3), orderIp = limiter(12, 60 * 60e3), orderShop = limiter(300, 60 * 60e3)
   const headers = JSON.parse(readFileSync(new URL('../../frontend/vercel.json', import.meta.url))).headers[0].headers
 
   app.addHook('onSend', async (req, rep) => {
     for (const h of headers) rep.header(h.key, h.value)
-    if (req.url.startsWith('/api/')) rep.header('Cache-Control', 'no-store')
+    if (rep.photo) rep.header('Cache-Control', 'public, max-age=31536000, immutable')
+    else if (req.url.startsWith('/api/')) rep.header('Cache-Control', 'no-store')
   })
   app.setErrorHandler((e, req, rep) => {
     if (e.friendly) return rep.code(e.statusCode).send({ error: e.message })
@@ -116,7 +118,77 @@ export function buildApp({ pool, dist, trustProxy = false, logger = false }) {
     return { ok: true }
   })
 
+  // ---- customer link ----
+  app.get('/api/link', async (req) => {
+    const d = await device(req)
+    const s = (await pool.query('select slug, link_on from shops where id = $1', [d.shop_id])).rows[0]
+    return { slug: s.slug, on: s.link_on }
+  })
+  app.post('/api/link', body({ by: str(80), slug: str(40), on: { type: 'boolean' } }), async (req) => {
+    const d = await device(req)
+    const owner = await pool.query("select 1 from staff where shop_id = $1 and id = $2 and role = 'Owner' and not deleted and data->>'active' = 'true'", [d.shop_id, req.body.by])
+    if (!owner.rowCount) throw bad(403, 'Only the owner can change the customer link')
+    if (!SLUG.test(req.body.slug)) throw bad(400, 'Use 3 to 40 small letters, numbers or dashes for the link')
+    try { await pool.query('update shops set slug = $2, link_on = $3 where id = $1', [d.shop_id, req.body.slug, req.body.on]) } catch (e) { if (e.code === '23505') throw bad(409, 'Another shop already uses that link. Try adding your area, like musa-stores-bauchi.'); throw e }
+    return { slug: req.body.slug, on: req.body.on }
+  })
+  const openShop = async (slug) => {
+    const s = SLUG.test(slug) && (await pool.query('select id, data from shops where slug = $1 and link_on', [slug])).rows[0]
+    if (!s) throw bad(404, 'This shop link is not open')
+    return s
+  }
+  app.get('/api/s/:slug', async (req) => {
+    const s = await openShop(req.params.slug)
+    const rows = (await pool.query("select id, data, img, img_rev from products where shop_id = $1 and not deleted order by name", [s.id])).rows
+    const { name, address, phone, cats } = s.data
+    return { shop: { name, address, phone, cats }, products: rows.map((r) => ({ ...publicProduct(r.data), img: r.img.startsWith('data:') ? `/api/s/${req.params.slug}/photo/${r.id}?v=${r.img_rev}` : r.img })) }
+  })
+  app.get('/api/s/:slug/photo/:id', async (req, rep) => {
+    const s = await openShop(req.params.slug)
+    const m = /^data:(image\/(?:webp|jpeg|png));base64,(.+)$/.exec((await pool.query('select img from products where shop_id = $1 and id = $2 and not deleted', [s.id, req.params.id])).rows[0]?.img ?? '')
+    if (!m) throw bad(404, 'No photo')
+    rep.photo = true
+    return rep.type(m[1]).send(Buffer.from(m[2], 'base64'))
+  })
+  const shown = (o) => ({ id: o.id, code: o.code, status: o.status, total: o.total, lines: o.lines, name: o.name, at: o.at })
+  app.post('/api/s/:slug/orders', body({
+    id: { type: 'string', pattern: UUID }, name: str(60), phone: { ...str(24), pattern: '^[+0-9 ()-]{7,24}$' }, note: str(200, 0),
+    lines: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'object', additionalProperties: false, required: ['pid', 'qty'], properties: { pid: str(80), qty: { type: 'number' } } } },
+  }), async (req) => {
+    const b = req.body, s = await openShop(req.params.slug)
+    if (!b.name.trim()) throw bad(400, 'Please add your name')
+    if (JSON.stringify(b).includes('\\u0000')) throw bad(400, 'Something in that request is missing or wrong')
+    return tx(pool, async (c) => {
+      const shop = await lockShop(c, s.id)
+      const again = (await some(c, shop.id, 'orders', 'id = $2', [b.id]))[0]
+      if (again) return shown(again) // the reply was lost and the phone sent it again
+      if (orderIp.blocked(req.ip) || orderShop.blocked(shop.id)) throw bad(429, 'Too many orders just now. Please call the shop.')
+      const products = await some(c, shop.id, 'products', 'id = any($2)', [b.lines.map((l) => l.pid)])
+      let priced
+      try { priced = priceOrder(products, b.lines) } catch (e) { throw bad(409, e.message) }
+      const open = (await c.query("select code from orders where shop_id = $1 and not deleted and status in ('new','ready')", [shop.id])).rows.map((r) => r.code)
+      let code
+      do code = Array.from({ length: 4 }, () => 'ACDEFHJKLMNPRTUVWXY3479'[randomInt(23)]).join(''); while (open.includes(code))
+      const order = { id: b.id, code, at: Date.now(), status: 'new', name: b.name.trim(), phone: b.phone.trim(), note: b.note.trim(), ...priced }
+      await write(c, shop, 'orders', order)
+      // Customers' names and numbers are not kept longer than needed: open orders lapse after 7 days, closed ones after 30.
+      const old = await c.query("select id from orders where shop_id = $1 and not deleted and at_ms < case when status in ('new','ready') then $2::bigint else $3::bigint end", [shop.id, Date.now() - 7 * 864e5, Date.now() - 30 * 864e5])
+      for (const r of old.rows) await c.query("update orders set deleted = true, rev = $3, data = '{}' where shop_id = $1 and id = $2", [shop.id, r.id, ++shop.rev])
+      await saveShop(c, shop)
+      orderIp.hit(req.ip); orderShop.hit(shop.id)
+      return shown(order)
+    })
+  })
+  // The long random id is known only to the customer's phone and the shop.
+  app.get('/api/s/:slug/orders/:id', async (req) => {
+    const s = await openShop(req.params.slug)
+    const o = (await some(pool, s.id, 'orders', 'id = $2', [req.params.id]))[0]
+    if (!o) throw bad(404, 'That order was not found')
+    return shown(o)
+  })
+
   if (dist && existsSync(dist)) app.register(fastifyStatic, { root: dist, setHeaders: (rep, p) => rep.header('Cache-Control', p.includes('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache') })
+  if (dist && existsSync(dist)) app.get('/s/:slug', (req, rep) => rep.header('Cache-Control', 'no-cache').sendFile('index.html'))
   app.setNotFoundHandler((req, rep) => rep.code(404).send({ error: 'Not found' }))
   return app
 }

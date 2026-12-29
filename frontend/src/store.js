@@ -4,7 +4,7 @@
 //   meta  this device's link to the online account
 // Every change runs inside one transaction, so two open tabs cannot overwrite each other.
 import { useSyncExternalStore } from 'react'
-import { apply, checkBackup, LISTS, makeOp, upgrade } from './core.js'
+import { apply, checkBackup, LISTS, makeOp, upgrade, VERSION } from './core.js'
 
 const channel = 'BroadcastChannel' in globalThis ? new BroadcastChannel('paynote') : null
 const EMPTY = { main: null, ops: [], meta: null }
@@ -94,7 +94,7 @@ export async function joinShop({ email, password, device, shopId }) {
   if (snap.shop) throw new Error('A shop is already open on this device')
   const r = await api('login', { email, password, device, ...(shopId ? { shopId } : {}) })
   if (r.shops) return r.shops
-  let main = { v: 2, shop: null, ...Object.fromEntries(LISTS.map((k) => [k, []])) }, rev = 0
+  let main = { v: VERSION, shop: null, ...Object.fromEntries(LISTS.map((k) => [k, []])) }, rev = 0
   for (;;) { const p = await api('sync', { since: rev, ops: [] }, r.token); main = merge(main, p); rev = p.rev; if (!p.more) break }
   await change((n) => { if (n.main) throw new Error('A shop is already open on this device'); return { main, ops: [], meta: { token: r.token, till: r.till, shopId: r.shop.id, email: r.email, rev } } })
   return null

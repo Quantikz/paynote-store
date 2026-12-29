@@ -7,6 +7,7 @@ import { hashPin, hasServer, joinShop, listenForProblems, load, newSalt, startSh
 import { Field, Liquid, PinPad, Sheet, Tabs } from './ui.jsx'
 import { Till } from './Till.jsx'
 import { Display } from './Display.jsx'
+import { Shop } from './Shop.jsx'
 import * as O from './Office.jsx'
 
 const PAGES = [['today', 'Today', O.Today], ['sales', 'Sales', O.Sales, 'sell'], ['stock', 'Stock', O.Stock], ['deliveries', 'Deliveries', O.Deliveries, 'receive'], ['customers', 'Customers', O.Customers, 'customers'], ['cashup', 'Cash-up', O.CashUp, 'cashup'], ['staff', 'Staff', O.Staff, 'staff'], ['settings', 'Settings', O.Settings, 'staff']]
@@ -68,6 +69,14 @@ function App() {
     try { n.showPopover() } catch { /* old browser */ }
     timer.current = setTimeout(() => { try { n.hidePopover() } catch { /* closed */ } setMsg('') }, 3200)
   }
+  const known = useRef(null), orders = s?.orders
+  useEffect(() => {
+    if (!orders) return
+    const fresh = orders.filter((o) => o.status === 'new'), before = known.current
+    known.current = new Set(orders.map((o) => o.id))
+    const one = before && fresh.find((o) => !before.has(o.id))
+    if (one) { say(`New order ${one.code} from ${one.name}, ${c.naira(one.total)}`); navigator.vibrate?.(200) }
+  }, [orders])
   const go = (h) => { location.hash = h; scrollTo(0, 0) }
   const me = s?.staff.find((x) => x.id === meId && x.active)
   const approve = (action, title, then) => {
@@ -92,4 +101,5 @@ function App() {
   const net = meta && me && (meta.removed ? 'This device was removed from the shop' : online === false ? (waiting ? `Offline, ${waiting} to send` : 'Offline, selling still works') : '')
   return <>{net && <p className="net" role="status">{net}</p>}{view}{ask && <Sheet title="Manager PIN" onClose={() => setAsk(null)}><p>{ask.title}. A manager or owner types their PIN to allow it.</p><PinPad people={ask.people} onOk={(p) => { setAsk(null); ask.then(p) }} /></Sheet>}<div ref={toast} popover="manual" className="toast" role="status">{msg}</div></>
 }
-createRoot(document.getElementById('root')).render(<App />)
+const slug = /^\/s\/([a-z0-9-]+)\/?$/.exec(location.pathname)?.[1]
+createRoot(document.getElementById('root')).render(slug ? <Shop slug={slug} /> : <App />)

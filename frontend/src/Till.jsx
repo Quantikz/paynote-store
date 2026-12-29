@@ -9,10 +9,12 @@ const empty = { cart: [], customerId: null, discount: 0 }
 export function Till({ s, me, say, approve, go, lock }) {
   const { meta } = useStore()
   const till = meta?.till ?? 1
+  const orders = s.orders.filter((o) => o.status === 'new' || o.status === 'ready').sort((a, b) => a.at - b.at)
   const [sale, setSale] = useState(() => ({ ...empty, ...recall('sale', empty) }))
   const [q, setQ] = useState('')
   const [cat, setCat] = useState('All')
-  const [ui, setUi] = useState('') // scan, pay, held, customer, discount
+  const [sure, setSure] = useState('')
+  const [ui, setUi] = useState('') // orders, scan, pay, held, customer, discount
   const [basket, setBasket] = useState(false)
   const [flies, setFlies] = useState([])
   const side = useRef(null)
@@ -44,7 +46,16 @@ export function Till({ s, me, say, approve, go, lock }) {
     f.dx = to.left + 20 - f.x; f.dy = Math.max(to.top, 0) + 40 - f.y
     setFlies((l) => [...l.slice(-5), f]); setTimeout(() => setFlies((l) => l.filter((x) => x.k !== f.k)), 620)
   }
+  const bring = (o) => {
+    if (cart.length) return say('Hold or finish the current sale first')
+    setSale({ cart: o.lines.map((l) => [l.pid, l.qty]), customerId: null, discount: 0, orderId: o.id }); setUi('')
+    const gone = o.lines.filter((l) => !s.products.some((p) => p.id === l.pid)).length
+    say(gone ? `Order ${o.code}: ${gone} product${gone > 1 ? 's are' : ' is'} no longer sold` : `Order ${o.code} for ${o.name}`)
+  }
+  const setOrder = (o, status) => act('order', { id: o.id, status }, { by: me.id }).catch((e) => say(e.message))
   const code = (v) => {
+    const k = /^PAYNOTE:([A-Z0-9]{4})$/.exec(v.trim())?.[1]
+    if (k) { const o = orders.find((x) => x.code === k); if (o) bring(o); else say(`No open order has the code ${k}`); return !!o }
     const p = s.products.find((x) => x.barcode && x.barcode === v.trim())
     if (p) { bump(p, 1); say(`${p.name} added`) } else say('No product has that barcode yet')
     return !!p
@@ -55,12 +66,14 @@ export function Till({ s, me, say, approve, go, lock }) {
   }, [s.products, q, cat])
   const enter = (e) => {
     if (e.key !== 'Enter' || !q.trim()) return
-    if (/^\d{6,}$/.test(q.trim())) code(q)
+    const typed = orders.find((o) => o.code === q.trim().toUpperCase())
+    if (/^\d{6,}$|^PAYNOTE:/.test(q.trim())) code(q)
+    else if (typed) bring(typed)
     else if (found[0]) { bump(found[0], 1); say(`${found[0].name} added`) }
     setQ('')
   }
   async function hold() {
-    try { await act('hold', { cart, customerId: sale.customerId, discount: sale.discount }, { by: me.id }) } catch (e) { return say(e.message) }
+    try { await act('hold', { cart, customerId: sale.customerId, discount: sale.discount, ...(sale.orderId ? { orderId: sale.orderId } : {}) }, { by: me.id }) } catch (e) { return say(e.message) }
     setSale(empty); setBasket(false); say('Sale held')
   }
   const basketView = (
@@ -77,6 +90,7 @@ export function Till({ s, me, say, approve, go, lock }) {
           <button className="pill" onClick={() => go('today')}>Office</button>
           <button className="pill who" onClick={lock}><b>{me.name[0].toUpperCase()}</b>{me.name.split(' ')[0]}<Icon d={I.lock} s={18} /></button>
           <button className="pill" onClick={() => setUi('held')}>Held<em>{s.held.length}</em></button>
+          {(meta || orders.length > 0) && <button className={'pill' + (orders.some((o) => o.status === 'new') ? ' on' : '')} onClick={() => setUi('orders')}>Orders<em>{orders.length}</em></button>}
         </header>
         <div className="find">
           <label className="search"><Icon d={I.scan} /><input id="find" ref={search} aria-label="Scan a barcode or search" placeholder="Scan or type a product" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={enter} autoComplete="off" /></label>
@@ -105,13 +119,19 @@ export function Till({ s, me, say, approve, go, lock }) {
       {flies.map((f) => <span key={f.k} aria-hidden="true" className="fx" style={{ '--dx': f.dx + 'px', left: f.x, top: f.y }}><img className="fy" src={f.img} alt="" style={{ '--dy': f.dy + 'px' }} /></span>)}
       {basket && <Sheet title="Basket" onClose={() => setBasket(false)}><div className="in-sheet">{basketView}</div></Sheet>}
       {ui === 'scan' && <Scanner onClose={() => setUi('')} onCode={(v) => { code(v); setUi('') }} />}
+      {ui === 'orders' && <Sheet title="Orders from customers" onClose={() => setUi('')}>
+        {!orders.length && <div className="blank"><h2>No orders waiting</h2><p>Share your shop link from Settings and orders appear here.</p></div>}
+        {orders.map((o) => <article className="order" key={o.id}><header><b className="code">{o.code}</b><span className="g"><b>{o.name}</b><small>{new Date(o.at).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' })}, <a href={`tel:${o.phone}`}>{o.phone}</a></small></span><strong>{c.naira(o.total)}</strong></header>
+          <ul>{o.lines.map((l) => <li key={l.pid}>{l.qty}{l.unit === 'kg' ? ' kg' : ' ×'} {l.name}</li>)}</ul>{o.note && <p><b>Note:</b> {o.note}</p>}
+          <div className="trio"><button className="btn small" onClick={() => bring(o)}>Open on till</button>{o.status === 'new' ? <button className="btn yellow small" onClick={() => setOrder(o, 'ready')}>Packed</button> : <span className="btn small grey" role="status">Ready ✓</span>}<button className="btn grey small" onClick={() => (sure === o.id ? setOrder(o, 'cancelled') : setSure(o.id))}>{sure === o.id ? 'Tap to cancel' : 'Cancel'}</button></div></article>)}
+      </Sheet>}
       {ui === 'held' && <Sheet title="Held sales" onClose={() => setUi('')}>
         {!s.held.length && <p>Nothing is on hold.</p>}
         {s.held.map((h) => <div className="rowline" key={h.id}><span><b>{c.naira(c.totals(s, h.cart, h).total)}</b><small>{h.cart.length} products, held by {h.by} at {new Date(h.at).toLocaleTimeString('en-GB', { timeStyle: 'short' })}</small></span>
           <button className="btn small" onClick={async () => {
             if (cart.length) return say('Hold or finish the current sale first')
             try { await act('unhold', { id: h.id }, { by: me.id }) } catch (e) { return say(e.message) }
-            setSale({ cart: h.cart, customerId: h.customerId ?? null, discount: h.discount ?? 0 }); setUi('')
+            setSale({ cart: h.cart, customerId: h.customerId ?? null, discount: h.discount ?? 0, orderId: h.orderId }); setUi('')
           }}>Bring back</button></div>)}
       </Sheet>}
       {ui === 'customer' && <PickCustomer {...{ s, me, say }} onClose={() => setUi('')} onPick={(id) => { setSale((x) => ({ ...x, customerId: id })); setUi('') }} />}
@@ -122,10 +142,10 @@ export function Till({ s, me, say, approve, go, lock }) {
 }
 
 function Basket({ till, sale, setSale, cart, t, customer, bump, setUi, hold, onPay, s }) {
-  const none = !cart.length
+  const none = !cart.length, order = s.orders.find((o) => o.id === sale.orderId)
   return (
     <div className="basket">
-      <header><div><h2>Sale {c.saleNo(till, c.nextSeq(s, till))}</h2><small>{none ? 'Empty basket' : `${cart.length} product${cart.length > 1 ? 's' : ''}`}</small></div>
+      <header><div><h2>Sale {c.saleNo(till, c.nextSeq(s, till))}</h2><small>{none ? 'Empty basket' : order ? `Order ${order.code} for ${order.name}${order.total !== t.sub ? `, was ${c.naira(order.total)}` : ''}` : `${cart.length} product${cart.length > 1 ? 's' : ''}`}</small></div>
         <button className={'pill grey' + (customer ? ' on' : '')} onClick={() => (customer ? setSale((x) => ({ ...x, customerId: null })) : setUi('customer'))}>{customer ? customer.name + ' ✕' : 'Add customer'}</button></header>
       <div className="lines">
         {none && <div className="blank"><h2>Ready for the next customer</h2><p>Scan an item or tap a product.</p></div>}
@@ -184,7 +204,7 @@ function Pay({ s, me, say, cart, sale, t, customer, till, onClose, onDone }) {
     saving.current = true
     try {
       const op = await act('sale', (x, n) => {
-        const d = c.makeSale(x, { cart, pays: next, customerId: sale.customerId, discount: sale.discount, till: n })
+        const d = c.makeSale(x, { cart, pays: next, customerId: sale.customerId, discount: sale.discount, till: n, orderId: sale.orderId })
         if (d.total !== total) throw new Error('A price changed on another screen. Close this and check the basket.')
         return d
       }, { by: me.id, ok: sale.discount && sale.boss !== me.id ? sale.boss : null })

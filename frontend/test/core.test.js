@@ -80,7 +80,7 @@ test('receiving stock, taking cash out and closing the till', () => {
 })
 test('old backups upgrade, bad ones are refused, CSV is safe', () => {
   const v1 = { ...base(), v: 1, nextNo: 1002, sales: [{ id: 'a', no: 1001, at: 1.8e12, staff: 'A', customer: '', lines: [], pays: [], total: 5, change: 0 }], shifts: [{ id: 'b', openedAt: 1, by: 'A', float: 0, outs: [] }], log: [{ at: 1, who: 'A', what: 'x' }] }
-  const up = c.checkBackup(JSON.parse(JSON.stringify(v1))); assert.equal(up.v, 2); assert.equal(up.sales[0].no, '1001'); assert.equal(c.nextSeq(up), 1002); assert.equal(up.shifts[0].till, 1)
+  const up = c.checkBackup(JSON.parse(JSON.stringify(v1))); assert.equal(up.v, 3); assert.deepEqual(up.orders, []); assert.equal(up.sales[0].no, '1001'); assert.equal(c.nextSeq(up), 1002); assert.equal(up.shifts[0].till, 1)
   assert.throws(() => c.checkBackup({ v: 1 })); const bad = JSON.parse(JSON.stringify(base())); bad.products[0].img = 'https://evil.example/x'; assert.throws(() => c.checkBackup(bad))
   let s = base(); s.staff[0].name = '=HYPERLINK("x")'; s = sell(s, [[s.products[0].id, 1]], [{ m: 'Cash', a: 1500 }]); assert.match(c.salesCsv(s), /"'=HYPERLINK/)
 })

@@ -7,7 +7,7 @@ const PAGE = 1500
 const toRow = (t, x) => { if (t !== 'products') return { data: x, img: null }; const { img, ...data } = x; return { data, img: img ?? '' } }
 const fromRow = (t, r) => (t === 'products' ? { ...r.data, img: r.img } : r.data)
 
-async function some(c, shop, t, where, args) {
+export async function some(c, shop, t, where, args) {
   const r = await c.query(`select * from ${t} where shop_id = $1 and not deleted and (${where})`, [shop, ...args])
   return r.rows.map((x) => fromRow(t, x))
 }
@@ -16,7 +16,7 @@ async function some(c, shop, t, where, args) {
 async function loadFor(c, shop, op) {
   const d = op.data ?? {}, str = (v) => (typeof v === 'string' ? v : '')
   const pids = Array.isArray(d.lines) ? d.lines.slice(0, 500).map((l) => str(l?.pid)) : []
-  const s = { shop: shop.data, staff: await some(c, shop.id, 'staff', 'true', []), products: [], customers: [], sales: [], held: [], repayments: [], shifts: await some(c, shop.id, 'shifts', 'open and till = $2', [Number.isInteger(op.till) ? op.till : 0]), deliveries: [], log: [] }
+  const s = { shop: shop.data, staff: await some(c, shop.id, 'staff', 'true', []), products: [], customers: [], sales: [], held: [], repayments: [], orders: [], shifts: await some(c, shop.id, 'shifts', 'open and till = $2', [Number.isInteger(op.till) ? op.till : 0]), deliveries: [], log: [] }
   let cid = str(d.customerId)
   if (op.type === 'refund') {
     s.sales = await some(c, shop.id, 'sales', 'id = $2', [str(d.id)])
@@ -26,6 +26,7 @@ async function loadFor(c, shop, op) {
   if (op.type === 'product' || op.type === 'removeProduct') s.products = await some(c, shop.id, 'products', 'id = $2 or barcode = $3', [str(d.id), str(d.set?.barcode)])
   else if (pids.length) s.products = await some(c, shop.id, 'products', 'id = any($2)', [pids])
   if (cid) s.customers = await some(c, shop.id, 'customers', 'id = $2', [cid])
+  if (op.type === 'order' || d.orderId) s.orders = await some(c, shop.id, 'orders', 'id = $2', [str(op.type === 'order' ? d.id : d.orderId)])
   if (op.type === 'unhold') s.held = await some(c, shop.id, 'held', 'id = $2', [str(d.id)])
   if (op.type === 'shiftClose' && s.shifts[0]) {
     s.sales = await some(c, shop.id, 'sales', 'shift_id = $2 or refund_shift_id = $2', [s.shifts[0].id])
@@ -34,7 +35,7 @@ async function loadFor(c, shop, op) {
   return s
 }
 
-async function write(c, shop, t, x) {
+export async function write(c, shop, t, x) {
   const rev = ++shop.rev, { data, img } = toRow(t, x)
   if (t === 'products') {
     await c.query(`insert into products (shop_id, id, rev, data, img, img_rev) values ($1,$2,$3,$4,$5,$3)

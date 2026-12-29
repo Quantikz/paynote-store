@@ -4,7 +4,7 @@ Point of sale for supermarkets and shops, live at https://www.paynote.site. Reac
 
 - `frontend/src/core.js`: every shop rule (totals, VAT, payments, credit, refunds, cash-up, permissions). The till and the server both run this one file.
 - `frontend/src/store.js`: the device's own copy, the queue of unsent changes, sync, PIN hashing
-- `frontend/src/Till.jsx`, `Office.jsx`, `Receipt.jsx`, `Display.jsx`: the screens
+- `frontend/src/Till.jsx`, `Office.jsx`, `Receipt.jsx`, `Display.jsx`: the screens. `Shop.jsx`: the page customers order from
 - `server/src/app.js`: accounts, devices and the API. `server/src/sync.js`: applies changes and sends out new ones
 - `server/migrations`: the PostgreSQL tables, plus `sale_lines` and `sale_payments` views for reports
 
@@ -15,6 +15,10 @@ To put it on a server, see [DEPLOY.md](DEPLOY.md).
 Each action is one operation with its own id. A till applies it at once and queues it. The server locks the shop, checks the operation with the same rules, saves it and gives each changed record a new revision number. Tills ask for everything after the last revision they saw. Sending an operation twice does nothing the second time. A sale made offline is always kept as it happened, even if prices or stock changed meanwhile.
 
 With no server, the app still works on its own on one device.
+
+## Customer link
+
+An owner turns on a link such as `/s/musa-stores` in Settings. Customers fill a basket, send it with a name and phone number, and get a 4-character code and QR. Staff see it under Orders, pack it, and open it on the till by scanning or typing the code. The public page gets names, photos, prices and sold-out status only. The server prices each order itself. An order does not reserve stock, and the till's price at payment is the final one. Open orders lapse after 7 days and closed ones are erased after 30.
 
 ## Work on it
 

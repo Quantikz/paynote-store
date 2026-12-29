@@ -3,6 +3,7 @@ import * as c from './core.js'
 import { act, api, forget, getMeta, goOnline, hashPin, hasServer, newSalt, replaceShop, useStore } from './store.js'
 import { download, Field, Icon, I, Liquid, Photo, Scanner, Sheet, shrink, Stepper, Tabs } from './ui.jsx'
 import { Receipt } from './Receipt.jsx'
+import { Qr } from './Qr.jsx'
 
 const Head = ({ title, sub, children }) => <header className="head"><div><h1>{title}</h1>{sub && <p>{sub}</p>}</div>{children}</header>
 const when = (t) => new Date(t).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
@@ -211,9 +212,22 @@ export function Settings({ s, me, say }) {
     <div className="cols"><section className="card"><h2>Categories</h2><div className="chips">{s.shop.cats.map((x) => <button key={x} className="chip" aria-label={`Remove ${x}`} onClick={() => cats({ dropCat: x })}>{x}<Icon d={I.x} s={16} /></button>)}</div><form className="join" onSubmit={(e) => { e.preventDefault(); const v = cat.trim(); if (v && v !== 'All' && !s.shop.cats.includes(v)) cats({ addCat: v }); setCat('') }}><input id="newcat" aria-label="New category" placeholder="New category" maxLength={24} value={cat} onChange={(e) => setCat(e.target.value)} /><button className="btn grey">Add</button></form></section>
       <section className="card"><h2>Second screen for customers</h2><p>Open this in another window on the same computer and turn it to face the customer.</p><a className="btn grey full" href="#display" target="_blank" rel="noopener">Open customer screen</a></section></div>
     <Online {...{ s, say }} />
+    <Link {...{ s, me, say }} />
     <section className="card"><h2>Backup file</h2><p className="pad">{meta ? 'Your shop is kept on the server. You can still download a copy.' : 'Download a copy every day and keep it somewhere else. Clearing browser data or losing the device loses the shop book.'} Anyone with the file can read it.</p><div className="trio"><button className="btn yellow" onClick={() => download(`paynote-backup-${new Date().toLocaleDateString('en-CA')}.json`, JSON.stringify(s), 'application/json')}>Download backup</button>{!meta && <label className="btn grey">Restore a backup<input type="file" accept=".json,application/json" onChange={restore} /></label>}</div></section>
     {file && <Sheet title="Replace this shop?" onClose={() => setFile(null)}><p>The backup is for <b>{file.shop.name}</b>, with {file.products.length} products and {file.sales.length} sales. It will replace everything on this device now. This cannot be undone.</p><button className="btn red full tall" onClick={async () => { try { await replaceShop(file); location.reload() } catch (e) { say(e.message) } }}>Replace everything</button></Sheet>}
   </>
+}
+
+function Link({ s, me, say }) {
+  const { meta, online } = useStore(), ok = meta && !meta.removed
+  const [l, setL] = useState(null), [slug, setSlug] = useState('')
+  useEffect(() => { if (ok) api('link', null, meta.token).then((r) => { setL(r); setSlug(r.slug ?? c.slugFor(s.shop.name)) }, () => {}) }, [!!ok, online])
+  const save = async (on) => { try { const r = await api('link', { by: me.id, slug: slug.trim(), on }, meta.token); setL(r); say(on ? 'Your link is open' : 'Your link is closed') } catch (e) { say(e.message) } }
+  if (!ok) return <section className="card"><h2>Shop link for customers</h2><p>Customers can fill a basket at home and collect it packed. Put this shop online first, then turn the link on here.</p></section>
+  const url = l?.slug && `${location.origin}/s/${l.slug}`
+  return <section className="card"><h2>Shop link for customers</h2><p className="pad">Customers open it, fill a basket at home and send it. You pack it, and they pay at the shop. They see names, photos, prices and whether something is sold out. They never see your cost or how many you have.</p>
+    {l?.on && <div className="share"><Qr text={url} label="QR code for your shop link" /><div><b className="url">{url.replace(/^https?:\/\//, '')}</b><p>Print the code for your door or send the link.</p><div className="trio"><a className="btn yellow" target="_blank" rel="noopener noreferrer" href={`https://wa.me/?text=${encodeURIComponent(`Shop from home at ${s.shop.name}. Fill your basket here and collect it packed: ${url}`)}`}>Share on WhatsApp</a><button className="btn grey" onClick={() => navigator.clipboard.writeText(url).then(() => say('Link copied'), () => say('Could not copy. Press and hold the link instead.'))}>Copy link</button><a className="btn grey" href={url} target="_blank" rel="noopener">Open it</a></div></div></div>}
+    {l ? <form onSubmit={(e) => { e.preventDefault(); save(true) }}><Field label={`Your link: ${location.host}/s/`} id="slug" value={slug} onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/\s+/g, '-'))} maxLength={40} hint="Small letters, numbers and dashes. Changing it stops the old link from working." /><div className="trio"><button className="btn">{l.on ? 'Save link' : 'Turn on the link'}</button>{l.on && <button type="button" className="btn grey" onClick={() => save(false)}>Turn it off</button>}</div></form> : <p>Connect to the internet to change the link.</p>}</section>
 }
 
 function Online({ s, say }) {

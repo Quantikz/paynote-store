@@ -11,7 +11,7 @@ before(async () => { await pool.query('drop schema public cascade; create schema
 after(async () => { await app.close(); await pool.end() })
 
 const PW = 'correct horse battery'
-const post = async (path, body, token) => { const r = await app.inject({ method: 'POST', url: path, payload: body, headers: token ? { authorization: 'Bearer ' + token } : {} }); return { code: r.statusCode, ...r.json() } }
+const post = async (path, body, token) => { const r = await app.inject({ method: 'POST', url: path, payload: body, headers: token ? { authorization: 'Bearer ' + token } : {} }); const j = r.json(); return { ...j, code: j.code ?? r.statusCode } }
 const fresh = (name = 'Musa Stores') => c.newState({ shopName: name, kind: 'Supermarket', owner: { name: 'Ada', hash: 'a'.repeat(64), salt: 'b'.repeat(32) }, sample: true })
 // A small stand-in for the till: keeps a copy and merges what the server sends.
 class Till {
@@ -97,6 +97,27 @@ test('removed devices, bad tokens and password guessing are stopped', async () =
   assert.equal((await post('/api/devices/remove', { email: 'ada@example.com', password: PW, id }, A.token)).code, 200); assert.equal((await post('/api/sync', { since: 0, ops: [] }, B.token)).code, 401)
   let last; for (let i = 0; i < 11; i++) last = await post('/api/login', { email: 'ada@example.com', password: 'nope nope nope', device: 'x' }); assert.equal(last.code, 429)
   const raw = JSON.stringify((await pool.query('select * from accounts, devices')).rows); assert.ok(!raw.includes(PW) && !raw.includes(A.token))
+})
+test('customer link: owner turns it on, a customer orders, the till packs and sells it', async () => {
+  const r = await post('/api/signup', { email: 'link@example.com', password: PW, device: 'Counter', state: fresh('Link Shop') }), T = new Till(r); await T.sync()
+  const own = T.s.staff[0].id, get = async (u) => { const x = await app.inject(u); return { code: x.statusCode, type: x.headers['content-type'], cache: x.headers['cache-control'], ...(x.headers['content-type'].includes('json') ? x.json() : {}) } }
+  assert.equal((await get('/api/s/link-shop')).code, 404)
+  assert.equal((await post('/api/link', { by: 'nobody', slug: 'link-shop', on: true }, T.token)).code, 403); assert.equal((await post('/api/link', { by: own, slug: 'Bad Slug!', on: true }, T.token)).code, 400)
+  assert.equal((await post('/api/link', { by: own, slug: 'link-shop', on: true }, T.token)).code, 200)
+  const page = await get('/api/s/link-shop'), text = JSON.stringify(page); assert.equal(page.shop.name, 'Link Shop'); assert.equal(page.products.length, 18)
+  for (const secret of ['cost', 'stock"', 'hash', 'salt', 'accountNo', 'target', 'Ada']) assert.ok(!text.includes(secret), secret)
+  const mango = page.products.find((p) => p.name === 'Mango'), tom = page.products.find((p) => p.name === 'Tomatoes'), id = '11111111-2222-4333-8444-555555555555'
+  const order = { id, name: 'Grace', phone: '0803 555 0100', note: '', lines: [{ pid: mango.id, qty: 2 }, { pid: tom.id, qty: 1.5 }] }
+  for (const bad of [{ lines: [{ pid: 'nope', qty: 1 }] }, { lines: [{ pid: mango.id, qty: 1.5 }] }, { lines: [{ pid: mango.id, qty: -1 }] }, { phone: '<script>' }, { lines: [] }, { name: ' ' }]) assert.ok((await post('/api/s/link-shop/orders', { ...order, ...bad })).code >= 400, JSON.stringify(bad))
+  const a = await post('/api/s/link-shop/orders', { ...order, total: 1 }), b = await post('/api/s/link-shop/orders', order); assert.equal(a.total, 3700); assert.equal(a.code.length, 4, JSON.stringify(a)); assert.equal(b.id, a.id)
+  await T.sync(); assert.equal(T.s.orders.length, 1); assert.equal(T.s.orders[0].name, 'Grace'); assert.equal(T.stock('Mango'), 58)
+  assert.equal((await T.sync([T.op('order', { id, status: 'ready' })]))[0].error, null); assert.equal((await get('/api/s/link-shop/orders/' + id)).status, 'ready')
+  const sale = c.makeSale(T.s, { cart: a.lines.map((l) => [l.pid, l.qty]), pays: [{ m: 'Cash', a: 4000 }], till: 1, orderId: id })
+  assert.equal((await T.sync([T.op('sale', sale)]))[0].error, null); assert.equal((await get('/api/s/link-shop/orders/' + id)).status, 'done'); assert.equal(T.stock('Mango'), 56)
+  assert.match((await T.sync([T.op('order', { id, status: 'cancelled' })]))[0].error, /already paid/)
+  await T.sync([T.op('product', { id: mango.id, add: 0, set: { img: 'data:image/png;base64,iVBORw0KGgo=' } })]); const ph = await get((await get('/api/s/link-shop')).products.find((p) => p.id === mango.id).img); assert.equal(ph.type, 'image/png'); assert.match(ph.cache, /immutable/)
+  assert.equal((await post('/api/link', { by: A.s.staff.find((x) => x.role === 'Owner').id, slug: 'link-shop', on: true }, A.token)).code, 409)
+  await post('/api/link', { by: own, slug: 'link-shop', on: false }, T.token); assert.equal((await get('/api/s/link-shop')).code, 404); assert.equal((await post('/api/s/link-shop/orders', { ...order, id: id.replace('1', '2') })).code, 404)
 })
 test('a large shop arrives in pages with nothing missing', async () => {
   const s = fresh('Big'); s.sales = Array.from({ length: 4000 }, (_, i) => ({ id: 's' + i, seq: 5000 - i, no: String(5000 - i), till: 1, at: 1.79e12 - i, staff: 'Ada', shift: 'q', customerId: null, customer: '', lines: [], pays: [], sub: 0, disc: 0, total: 0, vat: 0, change: 0 }))

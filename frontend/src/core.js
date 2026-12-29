@@ -2,7 +2,7 @@
 // can never disagree. Every change is an operation { id, type, at, by, till, ok, data } passed to apply().
 // Money is whole naira. Quantities may be fractional for goods sold by the kilo.
 
-export const VERSION = 2
+export const VERSION = 3
 export const METHODS = ['Cash', 'Transfer', 'Card', 'Credit']
 export const ROLES = ['Cashier', 'Manager', 'Stock keeper', 'Owner']
 
@@ -71,7 +71,7 @@ const isId = (v) => typeof v === 'string' && /^[\w-]{1,80}$/.test(v)
 const need = (ok, what) => ok || fail(`This record is damaged (${what})`)
 
 const PERMIT = {
-  sale: 'sell', hold: 'sell', unhold: 'sell', refund: 'refund', repay: 'customers', customer: 'customers', shiftOpen: 'cashup', shiftClose: 'cashup',
+  sale: 'sell', order: 'sell', hold: 'sell', unhold: 'sell', refund: 'refund', repay: 'customers', customer: 'customers', shiftOpen: 'cashup', shiftClose: 'cashup',
   payOut: 'cashup', receive: 'receive', product: 'products', removeProduct: 'products', staff: 'staff', shop: 'staff',
 }
 export const TYPES = Object.keys(PERMIT)
@@ -96,7 +96,7 @@ const creditOf = (sale) => sale.pays.filter((p) => p.m === 'Credit').reduce((a, 
 
 // Works out a sale on the till. The result is a finished fact: goods have left and money has changed hands,
 // so the server records it as it happened even if prices have changed since.
-export function makeSale(s, { cart, pays, customerId = null, discount = 0, till = 1 }) {
+export function makeSale(s, { cart, pays, customerId = null, discount = 0, till = 1, orderId = null }) {
   const t = totals(s, cart, { customerId, discount })
   if (!t.lines.length) fail('The basket is empty')
   if (paidSum(pays) < t.total) fail('The sale is not fully paid')
@@ -107,12 +107,12 @@ export function makeSale(s, { cart, pays, customerId = null, discount = 0, till 
     if (cust.owe + credit > cust.limit) fail(`${cust.name} would go over the ${naira(cust.limit)} credit limit`)
   }
   const seq = nextSeq(s, till)
-  return { seq, no: saleNo(till, seq), customerId, customer: cust?.name ?? '', lines: t.lines, sub: t.sub, member: t.member, disc: t.disc, vat: t.vat, total: t.total, pays, change: paidSum(pays) - t.total }
+  return { ...(orderId ? { orderId } : {}), seq, no: saleNo(till, seq), customerId, customer: cust?.name ?? '', lines: t.lines, sub: t.sub, member: t.member, disc: t.disc, vat: t.vat, total: t.total, pays, change: paidSum(pays) - t.total }
 }
 
 function checkSale(d, till) {
   need(isInt(d.seq) && d.no === saleNo(till, d.seq), 'sale number')
-  need(d.customerId === null || isId(d.customerId), 'customer'); need(isStr(d.customer), 'customer')
+  need(d.customerId === null || isId(d.customerId), 'customer'); need(isStr(d.customer), 'customer'); need(d.orderId === undefined || isId(d.orderId), 'order')
   need(Array.isArray(d.lines) && d.lines.length > 0 && d.lines.length <= 500, 'items')
   for (const l of d.lines) need(isId(l.pid) && isStr(l.name) && isStr(l.unit, 20) && isNum(l.qty, 1e6) && l.qty > 0 && isInt(l.price) && isInt(l.cost) && typeof l.vat === 'boolean' && l.sum === lineTotal(l.price, l.qty), 'item')
   need(d.sub === d.lines.reduce((a, l) => a + l.sum, 0), 'subtotal')
@@ -141,9 +141,18 @@ const DO = {
     const sale = { id: op.id, seq: d.seq, no: d.no, at: op.at, till: op.till, staff: me.name, shift: shift.id, customerId: d.customerId, customer: d.customer, lines: d.lines, sub: d.sub, disc: d.disc, total: d.total, vat: d.vat, pays: d.pays, change: d.change }
     return {
       ...s, sales: put(s.sales, sale), shifts: put(s.shifts, shift),
+      orders: d.orderId ? patch(s.orders, d.orderId, (o) => ({ ...o, status: 'done', saleNo: d.no })) : s.orders,
       products: s.products.map((p) => { const q = d.lines.filter((l) => l.pid === p.id).reduce((a, l) => a + l.qty, 0); return q ? { ...p, stock: r3(p.stock - q) } : p }),
       customers: d.customerId ? patch(s.customers, d.customerId, (c) => ({ ...c, spent: (c.spent || 0) + d.total, owe: c.owe + credit, dueAt: credit && !c.owe ? op.at + 14 * 864e5 : c.dueAt ?? null })) : s.customers,
     }
+  },
+  // Orders arrive from the shop's customer link. Staff mark them packed or cancel them; a sale finishes them.
+  order(s, op) {
+    const o = s.orders.find((x) => x.id === op.data.id) ?? fail('That order was not found')
+    need(['new', 'ready', 'cancelled'].includes(op.data.status), 'order')
+    if (o.status === 'done') fail(`Order ${o.code} was already paid`)
+    if (o.status === 'cancelled') fail(`Order ${o.code} was already cancelled`)
+    return { ...s, orders: patch(s.orders, o.id, (x) => ({ ...x, status: op.data.status })) }
   },
   refund(s, op, me, log) {
     const sale = s.sales.find((x) => x.id === op.data.id) ?? fail('That sale was not found')
@@ -244,8 +253,8 @@ const DO = {
   },
   hold(s, op, me) {
     const d = op.data
-    need(Array.isArray(d.cart) && d.cart.length > 0 && d.cart.length <= 500 && d.cart.every((l) => Array.isArray(l) && isId(l[0]) && isNum(l[1], 1e6)) && (d.customerId === null || isId(d.customerId)) && isInt(d.discount), 'held sale')
-    return { ...s, held: put(s.held, { id: op.id, at: op.at, by: me.name, cart: d.cart, customerId: d.customerId, discount: d.discount }) }
+    need(Array.isArray(d.cart) && d.cart.length > 0 && d.cart.length <= 500 && d.cart.every((l) => Array.isArray(l) && isId(l[0]) && isNum(l[1], 1e6)) && (d.customerId === null || isId(d.customerId)) && isInt(d.discount) && (d.orderId === undefined || isId(d.orderId)), 'held sale')
+    return { ...s, held: put(s.held, { id: op.id, at: op.at, by: me.name, cart: d.cart, customerId: d.customerId, discount: d.discount, ...(d.orderId ? { orderId: d.orderId } : {}) }) }
   },
   unhold(s, op) {
     if (!s.held.some((x) => x.id === op.data.id)) fail('Another till already brought that sale back')
@@ -365,18 +374,19 @@ export function newState({ shopName, kind, owner, sample }) {
     staff: [{ id: uid(), role: 'Owner', active: true, ...owner }],
     products: sample ? SAMPLE.map(([name, price, cost, unit, cat, img, tint, stock, full, low]) => ({ id: uid(), name, price, cost, unit, cat, img: `/products/${img}.webp`, tint, stock, full, low, vat: false, barcode: '', expiry: '' })) : [],
     customers: sample ? [{ id: uid(), name: 'Hauwa Bello (sample)', phone: '', limit: 50000, owe: 0, spent: 0, dueAt: null }] : [],
-    sales: [], held: [], repayments: [], shifts: [], deliveries: [], log: [],
+    sales: [], held: [], repayments: [], shifts: [], deliveries: [], orders: [], log: [],
   }
 }
 
-export const LISTS = ['staff', 'products', 'customers', 'sales', 'held', 'repayments', 'shifts', 'deliveries', 'log']
+export const LISTS = ['staff', 'products', 'customers', 'sales', 'held', 'repayments', 'shifts', 'deliveries', 'orders', 'log']
 
-// Version 1 had one till per device and plain sale numbers.
+// Version 1 had one till per device and plain sale numbers. Version 2 had no customer orders.
 export function upgrade(d) {
+  if (d?.v === 2) return { ...d, v: 3, orders: [] }
   if (!d || d.v !== 1) return d
   const { nextNo, ...rest } = d
   return {
-    ...rest, v: 2,
+    ...rest, v: 3, orders: [],
     sales: d.sales.map((x) => ({ ...x, till: 1, seq: x.no, no: String(x.no) })),
     shifts: d.shifts.map((x) => ({ ...x, till: 1 })),
     held: d.held.map((x) => ({ id: x.id, at: x.at, by: x.by, cart: x.cart, customerId: x.customerId ?? null, discount: x.discount ?? 0 })),
@@ -411,4 +421,24 @@ export function receiptText(shop, x) {
     ...x.lines.map((l) => `${l.name} x ${l.qty}${l.unit === 'kg' ? ' kg' : ''}: ${naira(l.sum)}`), '',
     ...(x.disc ? [`Discount: ${naira(-x.disc)}`] : []), `*Total: ${naira(x.total)}*`,
     ...x.pays.map((p) => `${p.m}: ${naira(p.a)}`), ...(x.change ? [`Change: ${naira(x.change)}`] : []), '', shop.footer].join('\n')
+}
+
+// ---- the shop's customer link ----
+export const SLUG = /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/
+export const slugFor = (name) => name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '') || 'my-shop'
+// Only what a customer needs. Cost, exact stock and staff never leave the server.
+export const publicProduct = (p) => ({ id: p.id, name: p.name, price: p.price, unit: p.unit, cat: p.cat, tint: p.tint, inStock: p.stock > 0 })
+export function priceOrder(products, lines) {
+  const seen = new Set(), out = []
+  for (const l of lines) {
+    const p = products.find((x) => x.id === l.pid)
+    if (!p) fail('Something in the basket is no longer sold. Refresh the page and check it.')
+    if (seen.has(p.id)) fail('The basket has the same product twice')
+    seen.add(p.id)
+    const qty = p.unit === 'kg' ? Math.round(l.qty * 100) / 100 : l.qty
+    if (!(qty > 0 && qty <= 1000) || (p.unit !== 'kg' && !Number.isInteger(qty))) fail(`Check the amount for ${p.name}`)
+    if (p.stock <= 0) fail(`${p.name} has just sold out`)
+    out.push({ pid: p.id, name: p.name, unit: p.unit, qty, price: p.price, sum: lineTotal(p.price, qty) })
+  }
+  return { lines: out, total: out.reduce((a, l) => a + l.sum, 0) }
 }
