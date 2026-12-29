@@ -140,7 +140,7 @@ async function cycle() {
     const batch = ops.slice(0, 50)
     const r = await api('sync', { since: meta.rev, ops: batch }, meta.token)
     const done = new Set(r.results.map((x) => x.id))
-    const n = await change((x) => ({ main: merge(x.main, r), ops: x.ops.filter((o) => !done.has(o.id)), meta: { ...x.meta, rev: r.rev } }))
+    const n = await change((x) => ({ main: merge(x.main, r), ops: x.ops.filter((o) => !done.has(o.id)), meta: { ...x.meta, rev: r.rev, ...r.account } }))
     set({ online: true })
     const no = r.results.filter((x) => x.error)
     if (no.length) onProblem(no.map((x) => x.error))

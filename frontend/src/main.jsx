@@ -44,7 +44,7 @@ function Forgot({ back }) {
   const [email, setEmail] = useState(''), [sent, setSent] = useState(false), [busy, setBusy] = useState(false), [err, setErr] = useState('')
   const go = async (e) => { e.preventDefault(); setBusy(true); setErr(''); try { await sendReset(email); setSent(true) } catch (x) { setErr(x.message) } setBusy(false) }
   return <div className="setup"><Liquid level={sent ? 0.6 : 0.34} h={60} /><form onSubmit={go}><p className="brand">Paynote</p>
-    {sent ? <><h1>Check your email</h1><p>If <b>{email.trim()}</b> has a Paynote account, a link is on its way. It works once, for 30 minutes. Look in spam too.</p><button type="button" className="btn full tall" onClick={() => setSent(false)}>Try another email</button></>
+    {sent ? <><h1>Check your email</h1><p>If <b>{email.trim()}</b> is a confirmed Paynote account, a link is on its way. It works once, for 30 minutes. Look in spam too.</p><p>Never confirmed your email? Contact Paynote and we will help you.</p><button type="button" className="btn full tall" onClick={() => setSent(false)}>Try another email</button></>
       : <><h1>Forgot your password?</h1><p>We email you a link to choose a new one.</p><Field label="Email of your account" id="fe" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required />{err && <p className="warn" role="alert">{err}</p>}<button className="btn full tall" disabled={busy}>{busy ? 'Sending…' : 'Email me a link'}</button></>}
     <button type="button" className="btn white full" onClick={back}>Back</button></form></div>
 }

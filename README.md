@@ -31,7 +31,7 @@ cd server && TEST_DATABASE_URL=postgres://.../paynote_test npm test     # wipes 
 ## Good to know
 
 - PINs stop staff from using each other's access on a shared till. A signed-in device holds the shop's data and scrambled PINs, so remove lost devices in Settings.
-- A forgotten password is reset by an email link sent through Resend: it works once, for 30 minutes. A forgotten owner PIN is replaced with the account password. Email addresses are not confirmed at signup yet.
+- A forgotten password is reset by an email link sent through Resend: it works once, for 30 minutes. A forgotten owner PIN is replaced with the account password. The owner confirms their email with a 6-digit code typed on the till. Reset links only go to confirmed addresses, so a mistyped address cannot be used to take over a shop.
 - Transfers and card payments are confirmed by the cashier. No bank or card terminal is connected.
 - Run one copy of the server. Login limits are counted in its memory.
 

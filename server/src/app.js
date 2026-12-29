@@ -15,7 +15,7 @@ const UUID = '^[0-9a-f-]{36}$'
 
 export function buildApp({ pool, dist, mail = null, site = 'http://localhost:8080', trustProxy = false, logger = false }) {
   const app = Fastify({ routerOptions: { maxParamLength: 100, ignoreTrailingSlash: true }, trustProxy, logger, bodyLimit: 1024 * 1024 * 4 })
-  const byEmail = limiter(10, 15 * 60e3), byIp = limiter(40, 15 * 60e3), signups = limiter(10, 60 * 60e3), resetEmail = limiter(3, 60 * 60e3), resetIp = limiter(15, 60 * 60e3), orderIp = limiter(12, 60 * 60e3), orderShop = limiter(300, 60 * 60e3)
+  const codeSend = limiter(5, 60 * 60e3), byEmail = limiter(10, 15 * 60e3), byIp = limiter(40, 15 * 60e3), signups = limiter(10, 60 * 60e3), resetEmail = limiter(3, 60 * 60e3), resetIp = limiter(15, 60 * 60e3), orderIp = limiter(12, 60 * 60e3), orderShop = limiter(300, 60 * 60e3)
   const headers = JSON.parse(readFileSync(new URL('../../frontend/vercel.json', import.meta.url))).headers[0].headers
 
   app.addHook('onSend', async (req, rep) => {
@@ -52,6 +52,21 @@ export function buildApp({ pool, dist, mail = null, site = 'http://localhost:808
     return d
   }
 
+  // Emails go out after the reply, so the page behaves the same whether or not the account exists.
+  const later = (m) => mail(m).catch((e) => console.error(e.message))
+
+  // The code is typed on a till that already belongs to the shop. A stranger who gets the email by mistake cannot use it.
+  const codeHash = (account, code) => hashToken(`${account}:${code}`)
+  async function sendCode(account, email) {
+    if (!mail || codeSend.blocked(account)) return false
+    codeSend.hit(account)
+    const code = String(randomInt(1e6)).padStart(6, '0')
+    await pool.query("insert into email_codes (account_id, code_hash, expires_at) values ($1, $2, now() + interval '30 minutes') on conflict (account_id) do update set code_hash = $2, tries = 0, expires_at = excluded.expires_at", [account, codeHash(account, code)])
+    later({ to: email, id: 'code-' + newToken(), subject: `${code} is your Paynote code`, body: ['Type this code on your till, in Settings under Online account, to confirm this is your email.', 'It works for 30 minutes. If you did not open a shop on Paynote, someone typed your address by mistake. Ignore this email and nothing more will happen.'] })
+    return true
+  }
+  const accountOf = async (d) => (await pool.query('select a.id, a.email, a.confirmed_at is not null as confirmed from accounts a join shops s on s.account_id = a.id where s.id = $1', [d.shop_id])).rows[0]
+
   app.get('/api/health', async () => { await pool.query('select 1'); return { ok: true, app: 'paynote', email: !!mail } })
 
   // Puts the shop on this device online. With an email that already has an account, it adds another shop to it.
@@ -66,7 +81,7 @@ export function buildApp({ pool, dist, mail = null, site = 'http://localhost:808
     const hash = mine ? null : await hashPassword(req.body.password)
     signups.hit(req.ip)
     try {
-      return await tx(pool, async (c) => {
+      const out = await tx(pool, async (c) => {
         const account = mine ?? (await c.query('insert into accounts (email, password) values ($1,$2) returning id', [email, hash])).rows[0].id
         const top = Math.max(1, ...state.sales.map((x) => x.till), ...state.shifts.map((x) => x.till))
         const id = (await c.query('insert into shops (account_id, data) values ($1,$2) returning id', [account, state.shop])).rows[0].id
@@ -75,8 +90,11 @@ export function buildApp({ pool, dist, mail = null, site = 'http://localhost:808
         await saveShop(c, shop)
         const d = await addDevice(c, id, req.body.device)
         await c.query('update shops set next_till = $2 where id = $1', [id, Math.max(top, d.till) + 1])
-        return { ...d, shop: { id, name: state.shop.name }, rev: shop.rev, email }
+        return { ...d, shop: { id, name: state.shop.name }, rev: shop.rev, email, account }
       })
+      const { account, ...reply } = out
+      if (!mine) await sendCode(account, email)
+      return reply
     } catch (e) {
       if (e.code === '23505') throw bad(409, 'That email was just used, or two products share a barcode. Check and try again.')
       if (/^22/.test(e.code ?? '')) throw bad(400, 'This shop has a damaged record in it')
@@ -85,8 +103,6 @@ export function buildApp({ pool, dist, mail = null, site = 'http://localhost:808
   })
 
   const strong = (v) => { if (v.length < 10) throw bad(400, 'Use at least 10 characters for the password') }
-  // Emails go out after the reply, so the page behaves the same whether or not the account exists.
-  const later = (m) => mail(m).catch((e) => console.error(e.message))
   const changed = (email) => mail && later({ to: email, id: 'changed-' + newToken(), subject: 'Your Paynote password was changed', body: ['The password for your Paynote account was just changed.', 'If this was you, there is nothing to do.', 'If it was not, open Paynote, choose "I already have a shop", then "Forgot password?" to take your account back.'] })
   app.post('/api/password/forgot', body({ email: creds.email }), async (req) => {
     if (!mail) throw bad(503, 'Password emails are not set up yet. Please contact Paynote.')
@@ -96,7 +112,7 @@ export function buildApp({ pool, dist, mail = null, site = 'http://localhost:808
     if (resetEmail.blocked(email)) return { ok: true }
     resetEmail.hit(email)
     const token = newToken(), id = newToken()
-    const made = await pool.query("insert into password_resets (token_hash, account_id, expires_at) select $2, id, now() + interval '30 minutes' from accounts where email = $1", [email, hashToken(token)])
+    const made = await pool.query("insert into password_resets (token_hash, account_id, expires_at) select $2, id, now() + interval '30 minutes' from accounts where email = $1 and confirmed_at is not null", [email, hashToken(token)])
     // The secret sits after #, which browsers never send to a server, so it stays out of logs.
     if (made.rowCount) later({ to: email, id: 'reset-' + id, subject: 'Choose a new Paynote password', body: ['Someone asked to reset the password for your Paynote account.', 'The button works once and stops working after 30 minutes. If this was not you, ignore this email and your password stays the same.'], button: { label: 'Choose a new password', url: `${site}/#reset-${token}` } })
     await pool.query("delete from password_resets where expires_at < now()")
@@ -124,6 +140,38 @@ export function buildApp({ pool, dist, mail = null, site = 'http://localhost:808
     changed(a.email)
     return { ok: true }
   })
+  app.post('/api/email/send', async (req) => {
+    const a = await accountOf(await device(req))
+    if (!mail) throw bad(503, 'Emails are not set up yet. Please contact Paynote.')
+    if (a.confirmed) throw bad(409, 'This email is already confirmed')
+    if (!(await sendCode(a.id, a.email))) throw bad(429, 'Too many codes sent. Wait an hour, then try again.')
+    return { ok: true }
+  })
+  app.post('/api/email/confirm', body({ code: { type: 'string', pattern: '^[0-9]{6}$' } }), async (req) => {
+    const a = await accountOf(await device(req))
+    const r = (await pool.query('update email_codes set tries = tries + 1 where account_id = $1 and tries < 5 and expires_at > now() returning code_hash', [a.id])).rows[0]
+    if (!r) throw bad(400, 'That code has expired or was tried too many times. Send a new one.')
+    if (r.code_hash !== codeHash(a.id, req.body.code)) throw bad(400, 'That is not the code we sent')
+    await tx(pool, async (c) => {
+      await c.query('delete from email_codes where account_id = $1', [a.id])
+      await c.query('update accounts set confirmed_at = now() where id = $1 and email = $2', [a.id, a.email])
+    })
+    return { ok: true }
+  })
+  app.post('/api/email/change', body({ ...creds, next: creds.email }), async (req) => {
+    const d = await device(req), a = await signIn(req), own = await accountOf(d), next = req.body.next.trim().toLowerCase()
+    if (own.id !== a.id) throw bad(403, 'That account does not own this shop')
+    if (next === a.email) throw bad(400, 'That is already your email')
+    try {
+      await tx(pool, async (c) => {
+        await c.query('update accounts set email = $2, confirmed_at = null where id = $1', [a.id, next])
+        await c.query('delete from email_codes where account_id = $1', [a.id]); await c.query('delete from password_resets where account_id = $1', [a.id])
+      })
+    } catch (e) { if (e.code === '23505') throw bad(409, 'Another account already uses that email'); throw e }
+    if (own.confirmed && mail) later({ to: a.email, id: 'moved-' + newToken(), subject: 'Your Paynote email was changed', body: [`Your Paynote account now uses ${next}.`, 'If this was not you, contact Paynote straight away.'] })
+    await sendCode(a.id, next)
+    return { email: next }
+  })
   // An owner who forgot their PIN proves who they are with the account password instead.
   app.post('/api/owner-pin', body({ ...creds, staff: str(80), hash: { type: 'string', pattern: '^[0-9a-f]{64}$' }, salt: { type: 'string', pattern: '^[0-9a-f]{32}$' } }), async (req) => {
     const d = await device(req), a = await signIn(req)
@@ -150,12 +198,12 @@ export function buildApp({ pool, dist, mail = null, site = 'http://localhost:808
   })
 
   app.post('/api/sync', { ...body({ since: { type: 'integer', minimum: 0 }, ops: { type: 'array', maxItems: 100, items: { type: 'object' } } }), bodyLimit: 1024 * 1024 * 25 }, async (req) => {
-    const d = await device(req)
+    const d = await device(req), a = await accountOf(d)
     return tx(pool, async (c) => {
       const shop = await lockShop(c, d.shop_id)
       const results = await runOps(c, shop, d, req.body.ops)
       if (results.some((r) => !r.error)) await saveShop(c, shop)
-      return { results, ...(await changes(c, shop, req.body.since)) }
+      return { results, account: { email: a.email, confirmed: a.confirmed || !mail }, ...(await changes(c, shop, req.body.since)) }
     })
   })
 

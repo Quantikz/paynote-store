@@ -12,6 +12,7 @@ const pool = makePool(url), sent = []; let app
 before(async () => { await pool.query('drop schema public cascade; create schema public'); await migrate(pool); await migrate(pool); app = buildApp({ pool, mail: async (m) => { sent.push(m) }, site: 'https://www.paynote.site' }) })
 after(async () => { await app.close(); await pool.end() })
 
+let X2
 const PW = 'correct horse battery'
 const post = async (path, body, token) => { const r = await app.inject({ method: 'POST', url: path, payload: body, headers: token ? { authorization: 'Bearer ' + token } : {} }); const j = r.json(); return { ...j, code: j.code ?? r.statusCode } }
 const fresh = (name = 'Musa Stores') => c.newState({ shopName: name, kind: 'Supermarket', owner: { name: 'Ada', hash: 'a'.repeat(64), salt: 'b'.repeat(32) }, sample: true })
@@ -85,7 +86,7 @@ test('the server enforces roles, tills and honest sums itself', async () => {
   assert.deepEqual(r.map((x) => !!x.error), [true, true, true, true, true, true, true, true, true, false]); assert.equal(A.stock('Mango'), 55)
 })
 test('one shop can never read or touch another', async () => {
-  const X = new Till(await post('/api/signup', { email: 'other@example.com', password: PW, device: 'x', state: fresh('Other shop') })); await X.sync()
+  const X = new Till(await post('/api/signup', { email: 'other@example.com', password: PW, device: 'x', state: fresh('Other shop') })); await X.sync(); X2 = X.token
   const theirs = A.s.sales.find((x) => !x.refundedAt), p = A.s.products[0]
   const r = await X.sync([X.op('refund', { id: theirs.id }), X.op('product', { id: p.id, add: -5, set: { price: 1 } }), X.op('removeProduct', { id: p.id })])
   assert.ok(r[0].error && r[1].error); await A.sync(); assert.equal(A.s.products.find((x) => x.id === p.id).price, p.price); assert.ok(!X.s.sales.length)
@@ -102,6 +103,7 @@ test('removed devices, bad tokens and password guessing are stopped', async () =
 })
 test('a forgotten password is reset by email, once, and only by its owner', async () => {
   const email = 'forgot@example.com', NEW = 'a brand new password', T = new Till(await post('/api/signup', { email, password: PW, device: 'x', state: fresh('Forgetful') })); await T.sync(); const owner = T.s.staff[0]
+  await pool.query('update accounts set confirmed_at = now() where email = $1', [email])
   const link = () => /#reset-([\w-]{43})$/.exec(sent.at(-1).button.url)[1]
   sent.length = 0; assert.deepEqual(await post('/api/password/forgot', { email: 'nobody@example.com' }), { ok: true, code: 200 }); assert.equal(sent.length, 0)
   assert.deepEqual(await post('/api/password/forgot', { email: 'Forgot@Example.com' }), { ok: true, code: 200 }); assert.equal(sent.length, 1); assert.equal(sent[0].to, email); const one = link()
@@ -112,13 +114,26 @@ test('a forgotten password is reset by email, once, and only by its owner', asyn
   for (const t of [one, two]) assert.equal((await post('/api/password/reset', { token: t, next: PW })).code, 400)
   assert.equal((await post('/api/login', { email, password: PW, device: 'x' })).code, 401); assert.equal((await post('/api/login', { email, password: NEW, device: 'x' })).code, 200)
   await post('/api/password/forgot', { email }); const old = link(); await pool.query("update password_resets set expires_at = now() - interval '1 second'"); assert.equal((await post('/api/password/reset', { token: old, next: PW })).code, 400)
-  const n = sent.length; assert.equal((await post('/api/password/forgot', { email })).code, 200); assert.equal(sent.length, n) // fourth ask in an hour sends nothing
+  const n = sent.length; assert.equal((await post('/api/password/forgot', { email })).code, 200); assert.equal(sent.length, n) // too many ask in an hour sends nothing
   assert.equal((await post('/api/password/change', { email, password: NEW, next: PW })).code, 200)
   await T.sync()
   const pin = { staff: owner.id, hash: 'e'.repeat(64), salt: 'f'.repeat(32) }
   assert.equal((await post('/api/owner-pin', { email, password: 'wrong wrong', ...pin }, T.token)).code, 401); assert.equal((await post('/api/owner-pin', { email, password: PW, ...pin })).code, 401); assert.equal((await post('/api/owner-pin', { email: 'other@example.com', password: PW, ...pin }, T.token)).code, 403)
   await T.sync([T.op('staff', { id: 'kash', name: 'Kash', role: 'Cashier', active: true, hash: 'c'.repeat(64), salt: 'd'.repeat(32) })]); assert.equal((await post('/api/owner-pin', { email, password: PW, ...pin, staff: 'kash' }, T.token)).code, 404)
   assert.equal((await post('/api/owner-pin', { email, password: PW, ...pin }, T.token)).code, 200); await T.sync(); assert.equal(T.s.staff.find((x) => x.id === owner.id).hash, pin.hash)
+})
+
+test('an email is confirmed only with the code, on the shop\'s own till', async () => {
+  sent.length = 0; const email = 'typo@example.com', T = new Till(await post('/api/signup', { email, password: PW, device: 'x', state: fresh('Typo') })), code = () => /^(\d{6}) is/.exec(sent.at(-1).subject)[1]
+  const acct = async () => (await post('/api/sync', { since: 0, ops: [] }, T.token)).account
+  assert.equal(sent[0].to, email); assert.equal((await acct()).confirmed, false); const n = sent.length; assert.equal((await post('/api/password/forgot', { email })).code, 200); assert.equal(sent.length, n, 'an unconfirmed address gets no reset link'); const first = code(), wrong = first === '000000' ? '111111' : '000000'
+  assert.equal((await post('/api/email/confirm', { code: first })).code, 401); assert.equal((await post('/api/email/confirm', { code: first }, X2)).code, 400) // a stranger's shop cannot use it
+  for (let i = 0; i < 5; i++) assert.equal((await post('/api/email/confirm', { code: wrong }, T.token)).code, 400)
+  assert.match((await post('/api/email/confirm', { code: first }, T.token)).error, /too many/)
+  assert.equal((await post('/api/email/change', { email, password: 'not the one', next: 'right@example.com' }, T.token)).code, 401); assert.equal((await post('/api/email/change', { email, password: PW, next: 'ada@example.com' }, T.token)).code, 409)
+  assert.equal((await post('/api/email/change', { email, password: PW, next: 'Right@Example.com' }, T.token)).email, 'right@example.com'); assert.equal(sent.at(-1).to, 'right@example.com')
+  assert.equal((await post('/api/email/confirm', { code: code() }, T.token)).code, 200); assert.deepEqual(await acct(), { email: 'right@example.com', confirmed: true }); assert.equal((await post('/api/email/send', {}, T.token)).code, 409)
+  await post('/api/email/change', { email: 'right@example.com', password: PW, next: 'third@example.com' }, T.token); assert.ok(sent.some((m) => m.to === 'right@example.com' && /was changed/.test(m.subject))); assert.equal((await acct()).confirmed, false)
 })
 test('the mailer talks to Resend the way it expects', async () => {
   const got = [], codes = [500, 200, 403], srv = createServer((q, r) => { let b = ''; q.on('data', (x) => (b += x)).on('end', () => { got.push({ h: q.headers, b: JSON.parse(b) }); r.writeHead(codes[got.length - 1], { 'Content-Type': 'application/json' }).end('{"message":"domain not verified"}') }) })
