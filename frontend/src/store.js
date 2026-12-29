@@ -77,14 +77,13 @@ export async function api(path, body, token) {
   return j
 }
 export const hasServer = () => api('health').then((r) => r.app === 'paynote', () => false)
+export const sendReset = (email) => api('password/forgot', { email: email.trim() })
 
 export async function goOnline({ email, password, device }) {
   if (snap.meta) throw new Error('This shop is already online')
-  let recovery
   await locked(async () => {
     const sent = snap.shop
     const r = await api('signup', { email, password, device, state: sent })
-    recovery = r.recovery
     // Anything sold while the shop was uploading is found by comparing with what was sent.
     await change((n) => {
       if (n.main !== null && JSON.stringify(n.main) !== JSON.stringify(sent)) throw new Error('The shop changed while it was uploading. Remove the new online copy and try again with the till idle.')
@@ -92,7 +91,6 @@ export async function goOnline({ email, password, device }) {
     })
   })
   sync()
-  return recovery
 }
 export async function joinShop({ email, password, device, shopId }) {
   if (snap.shop) throw new Error('A shop is already open on this device')

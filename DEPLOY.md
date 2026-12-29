@@ -34,12 +34,21 @@ location / {
 }
 ```
 
-Then point the DNS A records of `paynote.site` and `www.paynote.site` at the VPS. Keep the same address people use now (`www.paynote.site`): shops saved on a device belong to that exact address.
+## Password emails
+
+1. In Resend, open **Domains**, add `paynote.site` and copy the records it shows into the domain's DNS. Wait until it says verified. Keep click tracking off, so reset links are not rewritten.
+2. Open **API Keys** and create one with **Sending access** only.
+3. Put it in `.env` as `RESEND_API_KEY`, then run `docker compose up -d`.
+4. `curl http://127.0.0.1:8090/api/health` now says `"email":true`. Use **Forgot password?** in the app to test it. If nothing arrives, `docker compose logs app` shows Resend's reason.
+
+## Domain
+
+Point the DNS A records of `paynote.site` and `www.paynote.site` at the VPS. Keep the same address people use now (`www.paynote.site`): shops saved on a device belong to that exact address.
 
 | Job | Command |
 |---|---|
 | Update | `git pull && docker compose up -d --build` |
 | See problems | `docker compose logs -f app` |
-| Owner lost the password and the recovery code | `docker compose exec app npm run reset-password -- owner@example.com` |
+| Owner cannot open their email any more (check who is asking first) | `docker compose exec app npm run reset-password -- owner@example.com` |
 | Backups | `./backups`, one a day, kept 14 days. Copy them to another machine too. |
 | Restore | `docker compose stop app && docker compose exec -T db pg_restore -U paynote -d paynote --clean --if-exists < backups/FILE.dump && docker compose start app` |

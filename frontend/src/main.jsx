@@ -3,8 +3,8 @@ import './styles.css'
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import * as c from './core.js'
-import { api, getMeta, hashPin, hasServer, joinShop, listenForProblems, load, newSalt, startShop, sync, useStore } from './store.js'
-import { Field, Liquid, PinPad, RecoveryCode, Sheet, Tabs } from './ui.jsx'
+import { api, getMeta, hashPin, hasServer, joinShop, listenForProblems, load, newSalt, sendReset, startShop, sync, useStore } from './store.js'
+import { Field, Liquid, PinPad, Sheet, Tabs } from './ui.jsx'
 import { Till } from './Till.jsx'
 import { Display } from './Display.jsx'
 import { Shop } from './Shop.jsx'
@@ -30,7 +30,7 @@ function Setup({ say }) {
     if (step === 1 && f.pin !== f.pin2) return say('The two PINs are different')
     setStep(step + 1)
   }
-  if (join === 'forgot') return <Forgot say={say} back={() => setJoin(true)} />
+  if (join === 'forgot') return <Forgot back={() => setJoin(true)} />
   if (join) return <Join forgot={() => setJoin('forgot')} say={say} back={() => setJoin(false)} />
   return <div className="setup"><Liquid level={0.3 + step * 0.22} h={60} /><form onSubmit={next}>
     <p className="brand">Paynote</p>
@@ -40,11 +40,23 @@ function Setup({ say }) {
   </form></div>
 }
 
-function Forgot({ say, back }) {
-  const [f, setF] = useState({ email: '', code: '', next: '' }), [fresh, setFresh] = useState('')
-  const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
-  return <div className="setup"><Liquid level={0.34} h={60} /><form onSubmit={async (e) => { e.preventDefault(); try { setFresh((await api('password/reset', { ...f, email: f.email.trim() })).recovery) } catch (x) { say(x.message) } }}><p className="brand">Paynote</p><h1>Choose a new password</h1><p>Use the recovery code you wrote down when you put your shop online.</p><Field label="Email" id="fe" type="email" autoComplete="email" value={f.email} onChange={set('email')} required /><Field label="Recovery code" id="fc" autoComplete="off" autoCapitalize="characters" placeholder="XXXX-XXXX-XXXX-XXXX" value={f.code} onChange={set('code')} required /><Field label="New password, 10 characters or more" id="fn" type="password" autoComplete="new-password" minLength={10} value={f.next} onChange={set('next')} required /><button className="btn full tall">Save new password</button><p>Lost the code too? Sign in to Settings on a device where you know the password, or contact Paynote.</p><button type="button" className="btn white full" onClick={back}>Back</button></form>
-    {fresh && <RecoveryCode code={fresh} onClose={() => { say('Password changed. Sign in with it now.'); back() }} />}</div>
+function Forgot({ back }) {
+  const [email, setEmail] = useState(''), [sent, setSent] = useState(false), [busy, setBusy] = useState(false), [err, setErr] = useState('')
+  const go = async (e) => { e.preventDefault(); setBusy(true); setErr(''); try { await sendReset(email); setSent(true) } catch (x) { setErr(x.message) } setBusy(false) }
+  return <div className="setup"><Liquid level={sent ? 0.6 : 0.34} h={60} /><form onSubmit={go}><p className="brand">Paynote</p>
+    {sent ? <><h1>Check your email</h1><p>If <b>{email.trim()}</b> has a Paynote account, a link is on its way. It works once, for 30 minutes. Look in spam too.</p><button type="button" className="btn full tall" onClick={() => setSent(false)}>Try another email</button></>
+      : <><h1>Forgot your password?</h1><p>We email you a link to choose a new one.</p><Field label="Email of your account" id="fe" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required />{err && <p className="warn" role="alert">{err}</p>}<button className="btn full tall" disabled={busy}>{busy ? 'Sending…' : 'Email me a link'}</button></>}
+    <button type="button" className="btn white full" onClick={back}>Back</button></form></div>
+}
+
+// Opened from the email. The secret is taken out of the address bar straight away.
+function Reset({ token }) {
+  const [next, setNext] = useState(''), [done, setDone] = useState(''), [err, setErr] = useState(''), [busy, setBusy] = useState(false)
+  useEffect(() => { history.replaceState(null, '', '/') }, [])
+  const go = async (e) => { e.preventDefault(); setBusy(true); setErr(''); try { setDone((await api('password/reset', { token, next })).email) } catch (x) { setErr(x.message) } setBusy(false) }
+  return <div className="setup"><Liquid level={done ? 0.75 : 0.34} h={60} /><form onSubmit={go}><p className="brand">Paynote</p>
+    {done ? <><h1>Password changed</h1><p>Your tills keep working. Use the new password for <b>{done}</b> when you add a device.</p><button type="button" className="btn full tall" onClick={() => location.reload()}>Open Paynote</button></>
+      : <><h1>Choose a new password</h1><Field label="New password, 10 characters or more" id="fn" type="password" autoComplete="new-password" minLength={10} value={next} onChange={(e) => setNext(e.target.value)} required />{err && <p className="warn" role="alert">{err}</p>}<button className="btn full tall" disabled={busy}>Save new password</button>{err && <button type="button" className="btn white full" onClick={() => location.reload()}>Open Paynote</button>}</>}</form></div>
 }
 
 function Join({ say, back, forgot }) {
@@ -125,4 +137,6 @@ function App() {
   return <>{net && <p className="net" role="status">{net}</p>}{view}{ask && <Sheet title="Manager PIN" onClose={() => setAsk(null)}><p>{ask.title}. A manager or owner types their PIN to allow it.</p><PinPad people={ask.people} onOk={(p) => { setAsk(null); ask.then(p) }} /></Sheet>}<div ref={toast} popover="manual" className="toast" role="status">{msg}</div></>
 }
 const slug = /^\/([a-z0-9-]+)\/?$/i.exec(location.pathname)?.[1].toLowerCase()
-createRoot(document.getElementById('root')).render(slug ? <Shop slug={slug} /> : <App />)
+const token = /^#reset-([\w-]{43})$/.exec(location.hash)?.[1]
+addEventListener('hashchange', () => { if (/^#reset-/.test(location.hash)) location.reload() })
+createRoot(document.getElementById('root')).render(slug ? <Shop slug={slug} /> : token ? <Reset token={token} /> : <App />)

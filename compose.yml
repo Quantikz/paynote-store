@@ -13,6 +13,9 @@ services:
     environment:
       DATABASE_URL: "postgres://paynote:${DB_PASSWORD}@db:5432/paynote"
       HOST: 0.0.0.0
+      PUBLIC_URL: "${PUBLIC_URL:-https://www.paynote.site}"
+      RESEND_API_KEY: "${RESEND_API_KEY:-}"
+      MAIL_FROM: "${MAIL_FROM:-Paynote <no-reply@paynote.site>}"
       # The reverse proxy reaches the app through Docker's private network
       TRUST_PROXY: "127.0.0.1,172.16.0.0/12"
     # Only this server can reach the port. The proxy in front of it handles HTTPS.

@@ -2,12 +2,14 @@ import test, { after, before } from 'node:test'
 import assert from 'node:assert/strict'
 import * as c from '../../frontend/src/core.js'
 import { buildApp } from '../src/app.js'
+import { createServer } from 'node:http'
 import { makePool, migrate } from '../src/db.js'
+import { makeMailer } from '../src/mail.js'
 
 const url = process.env.TEST_DATABASE_URL
 if (!url || !/test/.test(url)) throw new Error('Set TEST_DATABASE_URL to an empty database with "test" in its name')
-const pool = makePool(url); let app
-before(async () => { await pool.query('drop schema public cascade; create schema public'); await migrate(pool); await migrate(pool); app = buildApp({ pool }) })
+const pool = makePool(url), sent = []; let app
+before(async () => { await pool.query('drop schema public cascade; create schema public'); await migrate(pool); await migrate(pool); app = buildApp({ pool, mail: async (m) => { sent.push(m) }, site: 'https://www.paynote.site' }) })
 after(async () => { await app.close(); await pool.end() })
 
 const PW = 'correct horse battery'
@@ -98,18 +100,31 @@ test('removed devices, bad tokens and password guessing are stopped', async () =
   let last; for (let i = 0; i < 11; i++) last = await post('/api/login', { email: 'ada@example.com', password: 'nope nope nope', device: 'x' }); assert.equal(last.code, 429)
   const raw = JSON.stringify((await pool.query('select * from accounts, devices')).rows); assert.ok(!raw.includes(PW) && !raw.includes(A.token))
 })
-test('passwords and owner PINs can be recovered without email', async () => {
-  const email = 'forgot@example.com', r = await post('/api/signup', { email, password: PW, device: 'x', state: fresh('Forgetful') }), T = new Till(r); await T.sync(); const owner = T.s.staff[0]
-  assert.match(r.recovery, /^([A-Z0-9]{4}-){3}[A-Z0-9]{4}$/); const NEW = 'a brand new password'
-  assert.equal((await post('/api/password/reset', { email, code: 'AAAA-AAAA-AAAA-AAAA', next: NEW })).code, 401); assert.equal((await post('/api/password/reset', { email: 'nobody@example.com', code: r.recovery, next: NEW })).code, 401); assert.equal((await post('/api/password/reset', { email, code: r.recovery, next: 'short' })).code, 400)
-  const ok = await post('/api/password/reset', { email, code: ' ' + r.recovery.toLowerCase().replaceAll('-', ' '), next: NEW }); assert.equal(ok.code, 200); assert.notEqual(ok.recovery, r.recovery)
-  assert.equal((await post('/api/password/reset', { email, code: r.recovery, next: PW })).code, 401); assert.equal((await post('/api/login', { email, password: PW, device: 'x' })).code, 401); assert.equal((await post('/api/login', { email, password: NEW, device: 'x' })).code, 200)
-  assert.equal((await post('/api/password/change', { email, password: NEW, next: PW })).code, 200); const again = await post('/api/password/recovery', { email, password: PW }); assert.equal((await post('/api/password/reset', { email, code: ok.recovery, next: NEW })).code, 401); assert.ok(again.recovery)
+test('a forgotten password is reset by email, once, and only by its owner', async () => {
+  const email = 'forgot@example.com', NEW = 'a brand new password', T = new Till(await post('/api/signup', { email, password: PW, device: 'x', state: fresh('Forgetful') })); await T.sync(); const owner = T.s.staff[0]
+  const link = () => /#reset-([\w-]{43})$/.exec(sent.at(-1).button.url)[1]
+  sent.length = 0; assert.deepEqual(await post('/api/password/forgot', { email: 'nobody@example.com' }), { ok: true, code: 200 }); assert.equal(sent.length, 0)
+  assert.deepEqual(await post('/api/password/forgot', { email: 'Forgot@Example.com' }), { ok: true, code: 200 }); assert.equal(sent.length, 1); assert.equal(sent[0].to, email); const one = link()
+  assert.ok(!JSON.stringify((await pool.query('select * from password_resets')).rows).includes(one))
+  await post('/api/password/forgot', { email }); const two = link(); assert.notEqual(one, two)
+  assert.equal((await post('/api/password/reset', { token: 'A'.repeat(43), next: NEW })).code, 400); assert.equal((await post('/api/password/reset', { token: two, next: 'short' })).code, 400)
+  assert.equal((await post('/api/password/reset', { token: two, next: NEW })).email, email); assert.match(sent.at(-1).subject, /was changed/)
+  for (const t of [one, two]) assert.equal((await post('/api/password/reset', { token: t, next: PW })).code, 400)
+  assert.equal((await post('/api/login', { email, password: PW, device: 'x' })).code, 401); assert.equal((await post('/api/login', { email, password: NEW, device: 'x' })).code, 200)
+  await post('/api/password/forgot', { email }); const old = link(); await pool.query("update password_resets set expires_at = now() - interval '1 second'"); assert.equal((await post('/api/password/reset', { token: old, next: PW })).code, 400)
+  const n = sent.length; assert.equal((await post('/api/password/forgot', { email })).code, 200); assert.equal(sent.length, n) // fourth ask in an hour sends nothing
+  assert.equal((await post('/api/password/change', { email, password: NEW, next: PW })).code, 200)
+  await T.sync()
   const pin = { staff: owner.id, hash: 'e'.repeat(64), salt: 'f'.repeat(32) }
   assert.equal((await post('/api/owner-pin', { email, password: 'wrong wrong', ...pin }, T.token)).code, 401); assert.equal((await post('/api/owner-pin', { email, password: PW, ...pin })).code, 401); assert.equal((await post('/api/owner-pin', { email: 'other@example.com', password: PW, ...pin }, T.token)).code, 403)
   await T.sync([T.op('staff', { id: 'kash', name: 'Kash', role: 'Cashier', active: true, hash: 'c'.repeat(64), salt: 'd'.repeat(32) })]); assert.equal((await post('/api/owner-pin', { email, password: PW, ...pin, staff: 'kash' }, T.token)).code, 404)
   assert.equal((await post('/api/owner-pin', { email, password: PW, ...pin }, T.token)).code, 200); await T.sync(); assert.equal(T.s.staff.find((x) => x.id === owner.id).hash, pin.hash)
-  assert.ok(!JSON.stringify((await pool.query('select * from accounts')).rows).includes(again.recovery))
+})
+test('the mailer talks to Resend the way it expects', async () => {
+  const got = [], codes = [500, 200, 403], srv = createServer((q, r) => { let b = ''; q.on('data', (x) => (b += x)).on('end', () => { got.push({ h: q.headers, b: JSON.parse(b) }); r.writeHead(codes[got.length - 1], { 'Content-Type': 'application/json' }).end('{"message":"domain not verified"}') }) })
+  await new Promise((f) => srv.listen(0, '127.0.0.1', f)); const mail = makeMailer({ key: 're_test', from: 'Paynote <no-reply@paynote.site>', api: `http://127.0.0.1:${srv.address().port}` }), m = { to: 'a@b.co', id: 'k1', subject: 'Hi <b>', body: ['One'], button: { label: 'Go', url: 'https://x.co/#reset-1' } }
+  await mail(m); assert.equal(got.length, 2); assert.equal(got[0].h.authorization, 'Bearer re_test'); assert.equal(got[0].h['idempotency-key'], got[1].h['idempotency-key']); assert.deepEqual(got[1].b.to, ['a@b.co']); assert.ok(!got[1].b.html.includes('<b>')); assert.ok(got[1].b.text.includes('https://x.co/#reset-1'))
+  await assert.rejects(mail(m), /403.*domain not verified/); assert.equal(got.length, 3); srv.close(); assert.equal(makeMailer({}), null)
 })
 test('customer link: owner turns it on, a customer orders, the till packs and sells it', async () => {
   const r = await post('/api/signup', { email: 'link@example.com', password: PW, device: 'Counter', state: fresh('Link Shop') }), T = new Till(r); await T.sync()

@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import Fastify from 'fastify'
 import fastifyStatic from '@fastify/static'
 import { checkBackup, priceOrder, publicProduct, slugOk } from '../../frontend/src/core.js'
-import { checkPassword, hashPassword, hashRecovery, hashToken, limiter, newRecovery, newToken, sameHash } from './auth.js'
+import { checkPassword, hashPassword, hashToken, limiter, newToken } from './auth.js'
 import { tx } from './db.js'
 import { randomInt } from 'node:crypto'
 import { changes, importShop, lockShop, runOps, saveShop, some, write } from './sync.js'
@@ -13,9 +13,9 @@ const creds = { email: { ...str(200), pattern: '^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$' 
 const body = (properties, required = Object.keys(properties)) => ({ schema: { body: { type: 'object', additionalProperties: false, properties, required } } })
 const UUID = '^[0-9a-f-]{36}$'
 
-export function buildApp({ pool, dist, trustProxy = false, logger = false }) {
+export function buildApp({ pool, dist, mail = null, site = 'http://localhost:8080', trustProxy = false, logger = false }) {
   const app = Fastify({ routerOptions: { maxParamLength: 100, ignoreTrailingSlash: true }, trustProxy, logger, bodyLimit: 1024 * 1024 * 4 })
-  const byEmail = limiter(10, 15 * 60e3), byIp = limiter(40, 15 * 60e3), signups = limiter(10, 60 * 60e3), orderIp = limiter(12, 60 * 60e3), orderShop = limiter(300, 60 * 60e3)
+  const byEmail = limiter(10, 15 * 60e3), byIp = limiter(40, 15 * 60e3), signups = limiter(10, 60 * 60e3), resetEmail = limiter(3, 60 * 60e3), resetIp = limiter(15, 60 * 60e3), orderIp = limiter(12, 60 * 60e3), orderShop = limiter(300, 60 * 60e3)
   const headers = JSON.parse(readFileSync(new URL('../../frontend/vercel.json', import.meta.url))).headers[0].headers
 
   app.addHook('onSend', async (req, rep) => {
@@ -52,7 +52,7 @@ export function buildApp({ pool, dist, trustProxy = false, logger = false }) {
     return d
   }
 
-  app.get('/api/health', async () => { await pool.query('select 1'); return { ok: true, app: 'paynote' } })
+  app.get('/api/health', async () => { await pool.query('select 1'); return { ok: true, app: 'paynote', email: !!mail } })
 
   // Puts the shop on this device online. With an email that already has an account, it adds another shop to it.
   app.post('/api/signup', { ...body({ ...creds, device: str(60), state: { type: 'object' } }), bodyLimit: 1024 * 1024 * 60 }, async (req) => {
@@ -63,11 +63,11 @@ export function buildApp({ pool, dist, trustProxy = false, logger = false }) {
     const email = req.body.email.trim().toLowerCase()
     const exists = (await pool.query('select 1 from accounts where email = $1', [email])).rowCount
     const mine = exists ? (await signIn(req)).id : null
-    const hash = mine ? null : await hashPassword(req.body.password), recovery = mine ? null : newRecovery()
+    const hash = mine ? null : await hashPassword(req.body.password)
     signups.hit(req.ip)
     try {
       return await tx(pool, async (c) => {
-        const account = mine ?? (await c.query('insert into accounts (email, password, recovery) values ($1,$2,$3) returning id', [email, hash, hashRecovery(recovery)])).rows[0].id
+        const account = mine ?? (await c.query('insert into accounts (email, password) values ($1,$2) returning id', [email, hash])).rows[0].id
         const top = Math.max(1, ...state.sales.map((x) => x.till), ...state.shifts.map((x) => x.till))
         const id = (await c.query('insert into shops (account_id, data) values ($1,$2) returning id', [account, state.shop])).rows[0].id
         const shop = await lockShop(c, id)
@@ -75,7 +75,7 @@ export function buildApp({ pool, dist, trustProxy = false, logger = false }) {
         await saveShop(c, shop)
         const d = await addDevice(c, id, req.body.device)
         await c.query('update shops set next_till = $2 where id = $1', [id, Math.max(top, d.till) + 1])
-        return { ...d, shop: { id, name: state.shop.name }, rev: shop.rev, email, recovery }
+        return { ...d, shop: { id, name: state.shop.name }, rev: shop.rev, email }
       })
     } catch (e) {
       if (e.code === '23505') throw bad(409, 'That email was just used, or two products share a barcode. Check and try again.')
@@ -85,28 +85,44 @@ export function buildApp({ pool, dist, trustProxy = false, logger = false }) {
   })
 
   const strong = (v) => { if (v.length < 10) throw bad(400, 'Use at least 10 characters for the password') }
-  // Forgotten password: the written-down code works once and is replaced by a new one.
-  app.post('/api/password/reset', body({ email: creds.email, code: str(40), next: str(200) }), async (req) => {
+  // Emails go out after the reply, so the page behaves the same whether or not the account exists.
+  const later = (m) => mail(m).catch((e) => console.error(e.message))
+  const changed = (email) => mail && later({ to: email, id: 'changed-' + newToken(), subject: 'Your Paynote password was changed', body: ['The password for your Paynote account was just changed.', 'If this was you, there is nothing to do.', 'If it was not, open Paynote, choose "I already have a shop", then "Forgot password?" to take your account back.'] })
+  app.post('/api/password/forgot', body({ email: creds.email }), async (req) => {
+    if (!mail) throw bad(503, 'Password emails are not set up yet. Please contact Paynote.')
+    const email = req.body.email.trim().toLowerCase()
+    if (resetIp.blocked(req.ip)) throw bad(429, 'Too many tries. Wait an hour, then try again.')
+    resetIp.hit(req.ip)
+    if (resetEmail.blocked(email)) return { ok: true }
+    resetEmail.hit(email)
+    const token = newToken(), id = newToken()
+    const made = await pool.query("insert into password_resets (token_hash, account_id, expires_at) select $2, id, now() + interval '30 minutes' from accounts where email = $1", [email, hashToken(token)])
+    // The secret sits after #, which browsers never send to a server, so it stays out of logs.
+    if (made.rowCount) later({ to: email, id: 'reset-' + id, subject: 'Choose a new Paynote password', body: ['Someone asked to reset the password for your Paynote account.', 'The button works once and stops working after 30 minutes. If this was not you, ignore this email and your password stays the same.'], button: { label: 'Choose a new password', url: `${site}/#reset-${token}` } })
+    await pool.query("delete from password_resets where expires_at < now()")
+    return { ok: true }
+  })
+  app.post('/api/password/reset', body({ token: { type: 'string', pattern: '^[\\w-]{43}$' }, next: str(200) }), async (req) => {
     strong(req.body.next)
-    const email = req.body.email.trim().toLowerCase(), key = email + '|' + req.ip
-    if (byEmail.blocked(key) || byIp.blocked(req.ip)) throw bad(429, 'Too many tries. Wait 15 minutes, then try again.')
-    const given = hashRecovery(req.body.code), hash = await hashPassword(req.body.next), recovery = newRecovery()
-    const a = (await pool.query('select id, recovery from accounts where email = $1', [email])).rows[0]
-    const done = sameHash(given, a?.recovery) && (await pool.query('update accounts set password = $2, recovery = $3 where id = $1 and recovery = $4', [a.id, hash, hashRecovery(recovery), given])).rowCount
-    if (!done) { byEmail.hit(key); byIp.hit(req.ip); throw bad(401, 'That email and recovery code do not match') }
-    byEmail.clear(key)
-    return { recovery }
+    if (byIp.blocked(req.ip)) throw bad(429, 'Too many tries. Wait 15 minutes, then try again.')
+    const hash = await hashPassword(req.body.next)
+    const email = await tx(pool, async (c) => {
+      const r = (await c.query('delete from password_resets where token_hash = $1 and expires_at > now() returning account_id', [hashToken(req.body.token)])).rows[0]
+      if (!r) return null
+      await c.query('delete from password_resets where account_id = $1', [r.account_id])
+      return (await c.query('update accounts set password = $2 where id = $1 returning email', [r.account_id, hash])).rows[0].email
+    })
+    if (!email) { byIp.hit(req.ip); throw bad(400, 'This link was already used or is older than 30 minutes. Ask for a new one.') }
+    changed(email)
+    return { email }
   })
   app.post('/api/password/change', body({ ...creds, next: str(200) }), async (req) => {
     strong(req.body.next)
     const a = await signIn(req)
     await pool.query('update accounts set password = $2 where id = $1', [a.id, await hashPassword(req.body.next)])
+    await pool.query('delete from password_resets where account_id = $1', [a.id])
+    changed(a.email)
     return { ok: true }
-  })
-  app.post('/api/password/recovery', body(creds), async (req) => {
-    const a = await signIn(req), recovery = newRecovery()
-    await pool.query('update accounts set recovery = $2 where id = $1', [a.id, hashRecovery(recovery)])
-    return { recovery }
   })
   // An owner who forgot their PIN proves who they are with the account password instead.
   app.post('/api/owner-pin', body({ ...creds, staff: str(80), hash: { type: 'string', pattern: '^[0-9a-f]{64}$' }, salt: { type: 'string', pattern: '^[0-9a-f]{32}$' } }), async (req) => {
