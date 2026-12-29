@@ -98,6 +98,19 @@ test('removed devices, bad tokens and password guessing are stopped', async () =
   let last; for (let i = 0; i < 11; i++) last = await post('/api/login', { email: 'ada@example.com', password: 'nope nope nope', device: 'x' }); assert.equal(last.code, 429)
   const raw = JSON.stringify((await pool.query('select * from accounts, devices')).rows); assert.ok(!raw.includes(PW) && !raw.includes(A.token))
 })
+test('passwords and owner PINs can be recovered without email', async () => {
+  const email = 'forgot@example.com', r = await post('/api/signup', { email, password: PW, device: 'x', state: fresh('Forgetful') }), T = new Till(r); await T.sync(); const owner = T.s.staff[0]
+  assert.match(r.recovery, /^([A-Z0-9]{4}-){3}[A-Z0-9]{4}$/); const NEW = 'a brand new password'
+  assert.equal((await post('/api/password/reset', { email, code: 'AAAA-AAAA-AAAA-AAAA', next: NEW })).code, 401); assert.equal((await post('/api/password/reset', { email: 'nobody@example.com', code: r.recovery, next: NEW })).code, 401); assert.equal((await post('/api/password/reset', { email, code: r.recovery, next: 'short' })).code, 400)
+  const ok = await post('/api/password/reset', { email, code: ' ' + r.recovery.toLowerCase().replaceAll('-', ' '), next: NEW }); assert.equal(ok.code, 200); assert.notEqual(ok.recovery, r.recovery)
+  assert.equal((await post('/api/password/reset', { email, code: r.recovery, next: PW })).code, 401); assert.equal((await post('/api/login', { email, password: PW, device: 'x' })).code, 401); assert.equal((await post('/api/login', { email, password: NEW, device: 'x' })).code, 200)
+  assert.equal((await post('/api/password/change', { email, password: NEW, next: PW })).code, 200); const again = await post('/api/password/recovery', { email, password: PW }); assert.equal((await post('/api/password/reset', { email, code: ok.recovery, next: NEW })).code, 401); assert.ok(again.recovery)
+  const pin = { staff: owner.id, hash: 'e'.repeat(64), salt: 'f'.repeat(32) }
+  assert.equal((await post('/api/owner-pin', { email, password: 'wrong wrong', ...pin }, T.token)).code, 401); assert.equal((await post('/api/owner-pin', { email, password: PW, ...pin })).code, 401); assert.equal((await post('/api/owner-pin', { email: 'other@example.com', password: PW, ...pin }, T.token)).code, 403)
+  await T.sync([T.op('staff', { id: 'kash', name: 'Kash', role: 'Cashier', active: true, hash: 'c'.repeat(64), salt: 'd'.repeat(32) })]); assert.equal((await post('/api/owner-pin', { email, password: PW, ...pin, staff: 'kash' }, T.token)).code, 404)
+  assert.equal((await post('/api/owner-pin', { email, password: PW, ...pin }, T.token)).code, 200); await T.sync(); assert.equal(T.s.staff.find((x) => x.id === owner.id).hash, pin.hash)
+  assert.ok(!JSON.stringify((await pool.query('select * from accounts')).rows).includes(again.recovery))
+})
 test('customer link: owner turns it on, a customer orders, the till packs and sells it', async () => {
   const r = await post('/api/signup', { email: 'link@example.com', password: PW, device: 'Counter', state: fresh('Link Shop') }), T = new Till(r); await T.sync()
   const own = T.s.staff[0].id, get = async (u) => { const x = await app.inject(u); return { code: x.statusCode, type: x.headers['content-type'], cache: x.headers['cache-control'], ...(x.headers['content-type'].includes('json') ? x.json() : {}) } }

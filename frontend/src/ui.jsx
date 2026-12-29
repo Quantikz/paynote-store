@@ -109,6 +109,12 @@ export function PinPad({ people, onOk, big }) {
   )
 }
 
+// Shown once. The shop cannot see the code again, so closing asks for a clear yes.
+export function RecoveryCode({ code, onClose }) {
+  const [ok, setOk] = useState(false)
+  return <Sheet title="Write this code down" onClose={() => ok && onClose()}><p>If you ever forget your password, this code lets you choose a new one. It is shown only now, and it works once.</p><strong className="recovery">{code}</strong><p>Write it on paper and keep it at home. Don’t leave it at the till.</p><label className="switch"><span><b>I have written it down</b></span><input type="checkbox" checked={ok} onChange={(e) => setOk(e.target.checked)} /></label><button className="btn full tall" disabled={!ok} onClick={onClose}>Done</button></Sheet>
+}
+
 export function download(name, text, type) {
   const a = document.createElement('a')
   a.href = URL.createObjectURL(new Blob([text], { type }))

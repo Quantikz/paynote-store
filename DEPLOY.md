@@ -40,6 +40,6 @@ Then point the DNS A records of `paynote.site` and `www.paynote.site` at the VPS
 |---|---|
 | Update | `git pull && docker compose up -d --build` |
 | See problems | `docker compose logs -f app` |
-| Reset an owner's password | `docker compose exec app npm run reset-password -- owner@example.com` |
+| Owner lost the password and the recovery code | `docker compose exec app npm run reset-password -- owner@example.com` |
 | Backups | `./backups`, one a day, kept 14 days. Copy them to another machine too. |
 | Restore | `docker compose stop app && docker compose exec -T db pg_restore -U paynote -d paynote --clean --if-exists < backups/FILE.dump && docker compose start app` |

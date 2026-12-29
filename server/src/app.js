@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import Fastify from 'fastify'
 import fastifyStatic from '@fastify/static'
 import { checkBackup, priceOrder, publicProduct, slugOk } from '../../frontend/src/core.js'
-import { checkPassword, hashPassword, hashToken, limiter, newToken } from './auth.js'
+import { checkPassword, hashPassword, hashRecovery, hashToken, limiter, newRecovery, newToken, sameHash } from './auth.js'
 import { tx } from './db.js'
 import { randomInt } from 'node:crypto'
 import { changes, importShop, lockShop, runOps, saveShop, some, write } from './sync.js'
@@ -63,11 +63,11 @@ export function buildApp({ pool, dist, trustProxy = false, logger = false }) {
     const email = req.body.email.trim().toLowerCase()
     const exists = (await pool.query('select 1 from accounts where email = $1', [email])).rowCount
     const mine = exists ? (await signIn(req)).id : null
-    const hash = mine ? null : await hashPassword(req.body.password)
+    const hash = mine ? null : await hashPassword(req.body.password), recovery = mine ? null : newRecovery()
     signups.hit(req.ip)
     try {
       return await tx(pool, async (c) => {
-        const account = mine ?? (await c.query('insert into accounts (email, password) values ($1,$2) returning id', [email, hash])).rows[0].id
+        const account = mine ?? (await c.query('insert into accounts (email, password, recovery) values ($1,$2,$3) returning id', [email, hash, hashRecovery(recovery)])).rows[0].id
         const top = Math.max(1, ...state.sales.map((x) => x.till), ...state.shifts.map((x) => x.till))
         const id = (await c.query('insert into shops (account_id, data) values ($1,$2) returning id', [account, state.shop])).rows[0].id
         const shop = await lockShop(c, id)
@@ -75,13 +75,51 @@ export function buildApp({ pool, dist, trustProxy = false, logger = false }) {
         await saveShop(c, shop)
         const d = await addDevice(c, id, req.body.device)
         await c.query('update shops set next_till = $2 where id = $1', [id, Math.max(top, d.till) + 1])
-        return { ...d, shop: { id, name: state.shop.name }, rev: shop.rev, email }
+        return { ...d, shop: { id, name: state.shop.name }, rev: shop.rev, email, recovery }
       })
     } catch (e) {
       if (e.code === '23505') throw bad(409, 'That email was just used, or two products share a barcode. Check and try again.')
       if (/^22/.test(e.code ?? '')) throw bad(400, 'This shop has a damaged record in it')
       throw e
     }
+  })
+
+  const strong = (v) => { if (v.length < 10) throw bad(400, 'Use at least 10 characters for the password') }
+  // Forgotten password: the written-down code works once and is replaced by a new one.
+  app.post('/api/password/reset', body({ email: creds.email, code: str(40), next: str(200) }), async (req) => {
+    strong(req.body.next)
+    const email = req.body.email.trim().toLowerCase(), key = email + '|' + req.ip
+    if (byEmail.blocked(key) || byIp.blocked(req.ip)) throw bad(429, 'Too many tries. Wait 15 minutes, then try again.')
+    const given = hashRecovery(req.body.code), hash = await hashPassword(req.body.next), recovery = newRecovery()
+    const a = (await pool.query('select id, recovery from accounts where email = $1', [email])).rows[0]
+    const done = sameHash(given, a?.recovery) && (await pool.query('update accounts set password = $2, recovery = $3 where id = $1 and recovery = $4', [a.id, hash, hashRecovery(recovery), given])).rowCount
+    if (!done) { byEmail.hit(key); byIp.hit(req.ip); throw bad(401, 'That email and recovery code do not match') }
+    byEmail.clear(key)
+    return { recovery }
+  })
+  app.post('/api/password/change', body({ ...creds, next: str(200) }), async (req) => {
+    strong(req.body.next)
+    const a = await signIn(req)
+    await pool.query('update accounts set password = $2 where id = $1', [a.id, await hashPassword(req.body.next)])
+    return { ok: true }
+  })
+  app.post('/api/password/recovery', body(creds), async (req) => {
+    const a = await signIn(req), recovery = newRecovery()
+    await pool.query('update accounts set recovery = $2 where id = $1', [a.id, hashRecovery(recovery)])
+    return { recovery }
+  })
+  // An owner who forgot their PIN proves who they are with the account password instead.
+  app.post('/api/owner-pin', body({ ...creds, staff: str(80), hash: { type: 'string', pattern: '^[0-9a-f]{64}$' }, salt: { type: 'string', pattern: '^[0-9a-f]{32}$' } }), async (req) => {
+    const d = await device(req), a = await signIn(req)
+    if (!(await pool.query('select 1 from shops where id = $1 and account_id = $2', [d.shop_id, a.id])).rowCount) throw bad(403, 'That account does not own this shop')
+    return tx(pool, async (c) => {
+      const shop = await lockShop(c, d.shop_id), one = (await some(c, shop.id, 'staff', 'id = $2', [req.body.staff]))[0]
+      if (one?.role !== 'Owner' || !one.active) throw bad(404, 'Only an owner’s PIN can be changed this way')
+      await write(c, shop, 'staff', { ...one, hash: req.body.hash, salt: req.body.salt })
+      await write(c, shop, 'log', { id: 'pin-' + newToken(), at: Date.now(), who: one.name, what: 'Changed their PIN with the account password' })
+      await saveShop(c, shop)
+      return { ok: true }
+    })
   })
 
   // Adds this device to a shop. With several shops and none chosen, it returns the list.

@@ -31,7 +31,7 @@ cd server && TEST_DATABASE_URL=postgres://.../paynote_test npm test     # wipes 
 ## Good to know
 
 - PINs stop staff from using each other's access on a shared till. A signed-in device holds the shop's data and scrambled PINs, so remove lost devices in Settings.
-- There is no email sending yet, so password resets are done on the server.
+- No email is needed. The owner gets a one-time recovery code to reset a forgotten password, and the account password replaces a forgotten owner PIN. If both the password and the code are lost, run the reset command in DEPLOY.md after checking who is asking.
 - Transfers and card payments are confirmed by the cashier. No bank or card terminal is connected.
 - Run one copy of the server. Login limits are counted in its memory.
 

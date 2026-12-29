@@ -1,4 +1,4 @@
-import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, randomInt, scrypt, timingSafeEqual } from 'node:crypto'
 import { promisify } from 'node:util'
 
 const kdf = promisify(scrypt)
@@ -16,6 +16,11 @@ export async function checkPassword(pw, stored) {
 }
 export const newToken = () => randomBytes(32).toString('base64url')
 export const hashToken = (t) => createHash('sha256').update(t).digest('hex')
+
+// 16 letters and digits with the look-alikes left out: about 70 bits, far too many to guess.
+export const newRecovery = () => Array.from({ length: 4 }, () => Array.from({ length: 4 }, () => 'ACDEFHJKLMNPRTUVWXY3479'[randomInt(23)]).join('')).join('-')
+export const hashRecovery = (v) => hashToken('recovery:' + v.toUpperCase().replace(/[^A-Z0-9]/g, ''))
+export const sameHash = (a, b) => !!a && !!b && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b))
 
 // Counts tries in memory. That is enough for the single server this is built for.
 export function limiter(max, ms) {
