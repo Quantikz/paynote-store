@@ -28,5 +28,6 @@ export function deviceOf(ua, touch = 0) {
   }
 }
 export const device = deviceOf(navigator.userAgent, navigator.maxTouchPoints)
+export const deviceName = { android: 'Android', ios: 'iPhone or iPad', computer: 'Computer' }[device.kind]
 // Apple keeps an installed web app and the Safari browser apart, so nothing saved in one shows in the other.
 export const apart = device.kind === 'ios' || device.macSafari

@@ -87,6 +87,7 @@ export function Till({ s, me, say, approve, go, lock }) {
       <main>
         <header className="bar">
           <h1><Logo />Paynote</h1>
+          {!meta && c.can(me.role, 'staff') === 'yes' && <button className="pill on acct" onClick={() => go('settings')}>Create account</button>}
           <button className="pill" onClick={() => go('today')}>Office</button>
           <button className="pill who" onClick={lock}><b>{me.name[0].toUpperCase()}</b>{me.name.split(' ')[0]}<Icon d={I.lock} s={18} /></button>
           <button className="pill" onClick={() => setUi('held')}>Held<em>{s.held.length}</em></button>

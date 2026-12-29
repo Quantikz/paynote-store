@@ -62,7 +62,7 @@ export function buildApp({ pool, dist, mail = null, site = 'http://localhost:808
     codeSend.hit(account)
     const code = String(randomInt(1e6)).padStart(6, '0')
     await pool.query("insert into email_codes (account_id, code_hash, expires_at) values ($1, $2, now() + interval '30 minutes') on conflict (account_id) do update set code_hash = $2, tries = 0, expires_at = excluded.expires_at", [account, codeHash(account, code)])
-    later({ to: email, id: 'code-' + newToken(), subject: `${code} is your Paynote code`, body: ['Type this code on your till, in Settings under Online account, to confirm this is your email.', 'It works for 30 minutes. If you did not open a shop on Paynote, someone typed your address by mistake. Ignore this email and nothing more will happen.'] })
+    later({ to: email, id: 'code-' + newToken(), subject: `${code} is your Paynote code`, body: ['Type this code in Paynote to confirm this is your email. The box is also in Settings, under Your account.', 'It works for 30 minutes. If you did not open a shop on Paynote, someone typed your address by mistake. Ignore this email and nothing more will happen.'] })
     return true
   }
   const accountOf = async (d) => (await pool.query('select a.id, a.email, a.confirmed_at is not null as confirmed from accounts a join shops s on s.account_id = a.id where s.id = $1', [d.shop_id])).rows[0]
@@ -90,7 +90,8 @@ export function buildApp({ pool, dist, mail = null, site = 'http://localhost:808
         await saveShop(c, shop)
         const d = await addDevice(c, id, req.body.device)
         await c.query('update shops set next_till = $2 where id = $1', [id, Math.max(top, d.till) + 1])
-        return { ...d, shop: { id, name: state.shop.name }, rev: shop.rev, email, account }
+        const confirmed = !mail || (await c.query('select confirmed_at is not null as ok from accounts where id = $1', [account])).rows[0].ok
+        return { ...d, shop: { id, name: state.shop.name }, rev: shop.rev, email, account, confirmed }
       })
       const { account, ...reply } = out
       if (!mine) await sendCode(account, email)
@@ -213,6 +214,13 @@ export function buildApp({ pool, dist, mail = null, site = 'http://localhost:808
     return { devices: rows.map((x) => ({ id: x.id, name: x.name, till: x.till, seenAt: +x.seen_at, me: x.id === d.id })) }
   })
   // Removing a device needs the account password, so a till left unlocked cannot throw the others out.
+  // Logging out takes this device off the shop. Other devices and the shop itself are not touched.
+  app.post('/api/logout', async (req) => {
+    const d = await device(req)
+    await pool.query('update devices set revoked_at = now() where id = $1', [d.id])
+    return { ok: true }
+  })
+
   app.post('/api/devices/remove', body({ ...creds, id: { type: 'string', pattern: UUID } }), async (req) => {
     const d = await device(req), a = await signIn(req)
     const r = await pool.query('update devices set revoked_at = now() from shops where devices.id = $1 and devices.shop_id = $2 and shops.id = devices.shop_id and shops.account_id = $3 and revoked_at is null', [req.body.id, d.shop_id, a.id])

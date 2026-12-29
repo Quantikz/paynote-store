@@ -76,6 +76,13 @@ export async function api(path, body, token) {
   if (!r.ok) throw new Refused(j.error ?? 'The server refused that', r.status)
   return j
 }
+// Opens a new shop with its account in one go. Nothing is kept on the device unless the server said yes.
+export async function register({ email, password, device, state }) {
+  if (snap.shop) throw new Error('A shop is already open on this device')
+  const r = await api('signup', { email: email.trim(), password, device, state })
+  await change((n) => { if (n.main) throw new Error('A shop is already open on this device'); return { main: state, ops: [], meta: { token: r.token, till: r.till, shopId: r.shop.id, email: r.email, rev: r.rev, confirmed: r.confirmed } } })
+  sync()
+}
 export const hasServer = () => api('health').then((r) => r.app === 'paynote', () => false)
 export const sendReset = (email) => api('password/forgot', { email: email.trim() })
 
@@ -87,7 +94,7 @@ export async function goOnline({ email, password, device }) {
     // Anything sold while the shop was uploading is found by comparing with what was sent.
     await change((n) => {
       if (n.main !== null && JSON.stringify(n.main) !== JSON.stringify(sent)) throw new Error('The shop changed while it was uploading. Remove the new online copy and try again with the till idle.')
-      return { ops: [], meta: { token: r.token, till: r.till, shopId: r.shop.id, email: r.email, rev: r.rev } }
+      return { ops: [], meta: { token: r.token, till: r.till, shopId: r.shop.id, email: r.email, rev: r.rev, confirmed: r.confirmed } }
     })
   })
   sync()
@@ -100,6 +107,14 @@ export async function joinShop({ email, password, device, shopId }) {
   for (;;) { const p = await api('sync', { since: rev, ops: [] }, r.token); main = merge(main, p); rev = p.rev; if (!p.more) break }
   await change((n) => { if (n.main) throw new Error('A shop is already open on this device'); return { main, ops: [], meta: { token: r.token, till: r.till, shopId: r.shop.id, email: r.email, rev } } })
   return null
+}
+
+// Only when everything has been sent, so no sale can be lost.
+export async function logOut() {
+  await sync()
+  if (snap.waiting) throw new Error('Some changes are not sent yet. Connect to the internet and try again.')
+  await api('logout', {}, snap.meta.token)
+  await forget()
 }
 
 // Wipes this device's copy so it can sign in again. The shop on the server is not touched.

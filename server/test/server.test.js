@@ -101,6 +101,12 @@ test('removed devices, bad tokens and password guessing are stopped', async () =
   let last; for (let i = 0; i < 11; i++) last = await post('/api/login', { email: 'ada@example.com', password: 'nope nope nope', device: 'x' }); assert.equal(last.code, 429)
   const raw = JSON.stringify((await pool.query('select * from accounts, devices')).rows); assert.ok(!raw.includes(PW) && !raw.includes(A.token))
 })
+test('register says whether the email still needs its code, and logging out stops only that device', async () => {
+  const creds = { email: 'out@example.com', password: PW }, r = await post('/api/signup', { ...creds, device: 'Android', state: fresh('Out Shop') }); assert.equal(r.confirmed, false)
+  assert.equal((await post('/api/signup', { ...creds, password: 'not the password', device: 'x', state: fresh() })).code, 401)
+  const b = await post('/api/login', { ...creds, device: 'Computer' }); assert.equal((await post('/api/logout', {})).code, 401)
+  assert.equal((await post('/api/logout', {}, b.token)).code, 200); assert.equal((await post('/api/sync', { since: 0, ops: [] }, b.token)).code, 401); assert.equal((await post('/api/sync', { since: 0, ops: [] }, r.token)).code, 200)
+})
 test('a forgotten password is reset by email, once, and only by its owner', async () => {
   const email = 'forgot@example.com', NEW = 'a brand new password', T = new Till(await post('/api/signup', { email, password: PW, device: 'x', state: fresh('Forgetful') })); await T.sync(); const owner = T.s.staff[0]
   await pool.query('update accounts set confirmed_at = now() where email = $1', [email])

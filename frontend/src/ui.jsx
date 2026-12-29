@@ -163,3 +163,8 @@ export function Scanner({ onCode, onClose }) {
   }, [])
   return <Sheet title="Scan a barcode" onClose={onClose}><video ref={v} className="cam" playsInline muted /><p>{msg}</p></Sheet>
 }
+
+export function Password({ label = 'Password', id, value, onChange, fresh, hint }) {
+  const [show, setShow] = useState(false)
+  return <div className="field secret"><label htmlFor={id}>{label}</label><div><input id={id} type={show ? 'text' : 'password'} autoComplete={fresh ? 'new-password' : 'current-password'} minLength={fresh ? 10 : undefined} value={value} onChange={(e) => onChange(e.target.value)} required /><button type="button" aria-pressed={show} aria-label={show ? 'Hide password' : 'Show password'} onClick={() => setShow(!show)}>{show ? 'Hide' : 'Show'}</button></div>{hint && <small>{hint}</small>}</div>
+}

@@ -32,7 +32,7 @@ export function Install() {
     <Tabs label="Your device" value={NAMES[tab]} onChange={(t) => setTab(Object.keys(NAMES).find((k) => NAMES[k] === t))} items={Object.values(NAMES)} />
     {here && device.inside && <p className="heads-up"><b>You are inside another app.</b> Open {site}/install in {tab === 'ios' ? 'Safari' : 'Chrome'} first, because installing does not work from here.</p>}
     {here && apart && !installed && (has
-      ? <p className="heads-up"><b>Your installed app will start empty.</b> {meta ? <>Your shop is online, so it is safe. In the app, choose “I already have a shop” and sign in.</> : <>Apple keeps it apart from this browser, and {shop.shop.name} is saved only here. <a href="/#settings">Put the shop online</a> first, then sign in inside the app.</>}</p>
+      ? <p className="heads-up"><b>Your installed app will start empty.</b> {meta ? <>Your shop is saved in your account. In the app, choose “Log in”.</> : <>Apple keeps it apart from this browser, and {shop.shop.name} is saved only here. <a href="/#settings">Create your account</a> first, then log in inside the app.</>}</p>
       : <p className="heads-up"><b>Install first, then set up your shop inside the app.</b> Apple keeps the app and the browser apart, so a shop made here will not show there.</p>)}
     {!finished && here && prompt && <button className="btn full tall" onClick={go}>Install now</button>}
     {!finished && !(here && prompt) && (tab === 'computer' ? <>{here && device.macSafari ? <Steps of="mac" /> : <Steps of="computer" />}{!(here && device.macSafari) && <p className="aside">On a Mac you can also use Safari: File, then Add to Dock.</p>}</> : <Steps of={tab} />)}
