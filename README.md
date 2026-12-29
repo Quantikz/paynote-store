@@ -18,7 +18,7 @@ With no server, the app still works on its own on one device.
 
 ## Customer link
 
-An owner turns on a link such as `/s/musa-stores` in Settings. Customers fill a basket, send it with a name and phone number, and get a 4-character code and QR. Staff see it under Orders, pack it, and open it on the till by scanning or typing the code. The public page gets names, photos, prices and sold-out status only. The server prices each order itself. An order does not reserve stock, and the till's price at payment is the final one. Open orders lapse after 7 days and closed ones are erased after 30.
+An owner turns on a link such as `paynote.site/musa-stores` in Settings. Customers fill a basket, send it with a name and phone number, and get a 4-character code and QR. Staff see it under Orders, pack it, and open it on the till by scanning or typing the code. The public page gets names, photos, prices and sold-out status only. The server prices each order itself. An order does not reserve stock, and the till's price at payment is the final one. Open orders lapse after 7 days and closed ones are erased after 30.
 
 ## Work on it
 

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import Fastify from 'fastify'
 import fastifyStatic from '@fastify/static'
-import { checkBackup, priceOrder, publicProduct, SLUG } from '../../frontend/src/core.js'
+import { checkBackup, priceOrder, publicProduct, slugOk } from '../../frontend/src/core.js'
 import { checkPassword, hashPassword, hashToken, limiter, newToken } from './auth.js'
 import { tx } from './db.js'
 import { randomInt } from 'node:crypto'
@@ -14,7 +14,7 @@ const body = (properties, required = Object.keys(properties)) => ({ schema: { bo
 const UUID = '^[0-9a-f-]{36}$'
 
 export function buildApp({ pool, dist, trustProxy = false, logger = false }) {
-  const app = Fastify({ routerOptions: { maxParamLength: 100 }, trustProxy, logger, bodyLimit: 1024 * 1024 * 4 })
+  const app = Fastify({ routerOptions: { maxParamLength: 100, ignoreTrailingSlash: true }, trustProxy, logger, bodyLimit: 1024 * 1024 * 4 })
   const byEmail = limiter(10, 15 * 60e3), byIp = limiter(40, 15 * 60e3), signups = limiter(10, 60 * 60e3), orderIp = limiter(12, 60 * 60e3), orderShop = limiter(300, 60 * 60e3)
   const headers = JSON.parse(readFileSync(new URL('../../frontend/vercel.json', import.meta.url))).headers[0].headers
 
@@ -128,12 +128,12 @@ export function buildApp({ pool, dist, trustProxy = false, logger = false }) {
     const d = await device(req)
     const owner = await pool.query("select 1 from staff where shop_id = $1 and id = $2 and role = 'Owner' and not deleted and data->>'active' = 'true'", [d.shop_id, req.body.by])
     if (!owner.rowCount) throw bad(403, 'Only the owner can change the customer link')
-    if (!SLUG.test(req.body.slug)) throw bad(400, 'Use 3 to 40 small letters, numbers or dashes for the link')
+    if (!slugOk(req.body.slug)) throw bad(400, /^[a-z0-9-]{3,40}$/.test(req.body.slug) ? 'That name is kept for Paynote itself. Try adding your area, like musa-stores-bauchi.' : 'Use 3 to 40 small letters, numbers or dashes for the link')
     try { await pool.query('update shops set slug = $2, link_on = $3 where id = $1', [d.shop_id, req.body.slug, req.body.on]) } catch (e) { if (e.code === '23505') throw bad(409, 'Another shop already uses that link. Try adding your area, like musa-stores-bauchi.'); throw e }
     return { slug: req.body.slug, on: req.body.on }
   })
   const openShop = async (slug) => {
-    const s = SLUG.test(slug) && (await pool.query('select id, data from shops where slug = $1 and link_on', [slug])).rows[0]
+    const s = slugOk(slug) && (await pool.query('select id, data from shops where slug = $1 and link_on', [slug])).rows[0]
     if (!s) throw bad(404, 'This shop link is not open')
     return s
   }
@@ -188,7 +188,7 @@ export function buildApp({ pool, dist, trustProxy = false, logger = false }) {
   })
 
   if (dist && existsSync(dist)) app.register(fastifyStatic, { root: dist, setHeaders: (rep, p) => rep.header('Cache-Control', p.includes('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache') })
-  if (dist && existsSync(dist)) app.get('/s/:slug', (req, rep) => rep.header('Cache-Control', 'no-cache').sendFile('index.html'))
+  if (dist && existsSync(dist)) app.get('/:slug(^[A-Za-z0-9-]+$)', (req, rep) => rep.header('Cache-Control', 'no-cache').sendFile('index.html'))
   app.setNotFoundHandler((req, rep) => rep.code(404).send({ error: 'Not found' }))
   return app
 }

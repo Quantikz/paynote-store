@@ -102,7 +102,7 @@ test('customer link: owner turns it on, a customer orders, the till packs and se
   const r = await post('/api/signup', { email: 'link@example.com', password: PW, device: 'Counter', state: fresh('Link Shop') }), T = new Till(r); await T.sync()
   const own = T.s.staff[0].id, get = async (u) => { const x = await app.inject(u); return { code: x.statusCode, type: x.headers['content-type'], cache: x.headers['cache-control'], ...(x.headers['content-type'].includes('json') ? x.json() : {}) } }
   assert.equal((await get('/api/s/link-shop')).code, 404)
-  assert.equal((await post('/api/link', { by: 'nobody', slug: 'link-shop', on: true }, T.token)).code, 403); assert.equal((await post('/api/link', { by: own, slug: 'Bad Slug!', on: true }, T.token)).code, 400)
+  assert.equal((await post('/api/link', { by: 'nobody', slug: 'link-shop', on: true }, T.token)).code, 403); assert.equal((await post('/api/link', { by: own, slug: 'Bad Slug!', on: true }, T.token)).code, 400); assert.equal((await post('/api/link', { by: own, slug: 'login', on: true }, T.token)).code, 400)
   assert.equal((await post('/api/link', { by: own, slug: 'link-shop', on: true }, T.token)).code, 200)
   const page = await get('/api/s/link-shop'), text = JSON.stringify(page); assert.equal(page.shop.name, 'Link Shop'); assert.equal(page.products.length, 18)
   for (const secret of ['cost', 'stock"', 'hash', 'salt', 'accountNo', 'target', 'Ada']) assert.ok(!text.includes(secret), secret)

@@ -101,5 +101,5 @@ function App() {
   const net = meta && me && (meta.removed ? 'This device was removed from the shop' : online === false ? (waiting ? `Offline, ${waiting} to send` : 'Offline, selling still works') : '')
   return <>{net && <p className="net" role="status">{net}</p>}{view}{ask && <Sheet title="Manager PIN" onClose={() => setAsk(null)}><p>{ask.title}. A manager or owner types their PIN to allow it.</p><PinPad people={ask.people} onOk={(p) => { setAsk(null); ask.then(p) }} /></Sheet>}<div ref={toast} popover="manual" className="toast" role="status">{msg}</div></>
 }
-const slug = /^\/s\/([a-z0-9-]+)\/?$/.exec(location.pathname)?.[1]
+const slug = /^\/([a-z0-9-]+)\/?$/i.exec(location.pathname)?.[1].toLowerCase()
 createRoot(document.getElementById('root')).render(slug ? <Shop slug={slug} /> : <App />)
