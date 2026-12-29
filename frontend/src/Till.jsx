@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as c from './core.js'
-import { commit, recall, remember } from './store.js'
+import { act, recall, remember, useStore } from './store.js'
 import { Field, I, Icon, Keypad, Liquid, Photo, Scanner, Sheet, Stepper, Tabs } from './ui.jsx'
 import { Receipt } from './Receipt.jsx'
 
 const empty = { cart: [], customerId: null, discount: 0 }
 
 export function Till({ s, me, say, approve, go, lock }) {
+  const { meta } = useStore()
+  const till = meta?.till ?? 1
   const [sale, setSale] = useState(() => ({ ...empty, ...recall('sale', empty) }))
   const [q, setQ] = useState('')
   const [cat, setCat] = useState('All')
@@ -58,11 +60,11 @@ export function Till({ s, me, say, approve, go, lock }) {
     setQ('')
   }
   async function hold() {
-    await commit((x) => ({ ...x, held: [...x.held, { id: c.uid(), at: Date.now(), by: me.name, ...sale, cart }] }))
+    try { await act('hold', { cart, customerId: sale.customerId, discount: sale.discount }, { by: me.id }) } catch (e) { return say(e.message) }
     setSale(empty); setBasket(false); say('Sale held')
   }
   const basketView = (
-    <Basket {...{ s, sale, setSale, cart, t, customer, bump, setUi, hold }} onPay={() => setUi('pay')} />
+    <Basket {...{ till, s, sale, setSale, cart, t, customer, bump, setUi, hold }} onPay={() => setUi('pay')} />
   )
   const allowed = c.can(me.role, 'sell') === 'yes'
   if (!allowed) return <main className="page"><h1>Till</h1><p>{me.role}s cannot sell. Ask the owner to change your role.</p><button className="btn" onClick={() => go('stock')}>Open stock</button></main>
@@ -108,22 +110,22 @@ export function Till({ s, me, say, approve, go, lock }) {
         {s.held.map((h) => <div className="rowline" key={h.id}><span><b>{c.naira(c.totals(s, h.cart, h).total)}</b><small>{h.cart.length} products, held by {h.by} at {new Date(h.at).toLocaleTimeString('en-GB', { timeStyle: 'short' })}</small></span>
           <button className="btn small" onClick={async () => {
             if (cart.length) return say('Hold or finish the current sale first')
-            await commit((x) => ({ ...x, held: x.held.filter((y) => y.id !== h.id) }))
+            try { await act('unhold', { id: h.id }, { by: me.id }) } catch (e) { return say(e.message) }
             setSale({ cart: h.cart, customerId: h.customerId ?? null, discount: h.discount ?? 0 }); setUi('')
           }}>Bring back</button></div>)}
       </Sheet>}
       {ui === 'customer' && <PickCustomer {...{ s, me, say }} onClose={() => setUi('')} onPick={(id) => { setSale((x) => ({ ...x, customerId: id })); setUi('') }} />}
-      {ui === 'discount' && <Discount max={t.sub} now={sale.discount} onClose={() => setUi('')} onSet={(v) => { setUi(''); approve('discount', `Discount of ${c.naira(v)}`, () => setSale((x) => ({ ...x, discount: v }))) }} />}
-      {ui === 'pay' && <Pay {...{ s, me, say, cart, sale, t, customer }} onClose={() => setUi('')} onDone={() => { setSale(empty); setBasket(false) }} />}
+      {ui === 'discount' && <Discount max={t.sub} now={sale.discount} onClose={() => setUi('')} onSet={(v) => { setUi(''); approve('discount', `Discount of ${c.naira(v)}`, (boss) => setSale((x) => ({ ...x, discount: v, boss: boss.id }))) }} />}
+      {ui === 'pay' && <Pay {...{ s, me, say, cart, sale, t, customer, till }} onClose={() => setUi('')} onDone={() => { setSale(empty); setBasket(false) }} />}
     </div>
   )
 }
 
-function Basket({ sale, setSale, cart, t, customer, bump, setUi, hold, onPay, s }) {
+function Basket({ till, sale, setSale, cart, t, customer, bump, setUi, hold, onPay, s }) {
   const none = !cart.length
   return (
     <div className="basket">
-      <header><div><h2>Sale {s.nextNo}</h2><small>{none ? 'Empty basket' : `${cart.length} product${cart.length > 1 ? 's' : ''}`}</small></div>
+      <header><div><h2>Sale {c.saleNo(till, c.nextSeq(s, till))}</h2><small>{none ? 'Empty basket' : `${cart.length} product${cart.length > 1 ? 's' : ''}`}</small></div>
         <button className={'pill grey' + (customer ? ' on' : '')} onClick={() => (customer ? setSale((x) => ({ ...x, customerId: null })) : setUi('customer'))}>{customer ? customer.name + ' ✕' : 'Add customer'}</button></header>
       <div className="lines">
         {none && <div className="blank"><h2>Ready for the next customer</h2><p>Scan an item or tap a product.</p></div>}
@@ -135,7 +137,7 @@ function Basket({ sale, setSale, cart, t, customer, bump, setUi, hold, onPay, s 
       <footer>
         {t.disc > 0 && <><p><span>Subtotal</span><b>{c.naira(t.sub)}</b></p><p><span>Discount</span><b>{c.naira(-t.disc)}</b></p></>}
         {t.vat > 0 && <p className="soft"><span>VAT included</span><span>{c.naira(t.vat)}</span></p>}
-        <div className="trio"><button className="btn grey" disabled={none} onClick={hold}>Hold</button><button className="btn grey" disabled={none} onClick={() => (sale.discount ? setSale((x) => ({ ...x, discount: 0 })) : setUi('discount'))}>{sale.discount ? 'No discount' : 'Discount'}</button><button className="btn grey" disabled={none} onClick={() => setSale(empty)}>Clear</button></div>
+        <div className="trio"><button className="btn grey" disabled={none} onClick={hold}>Hold</button><button className="btn grey" disabled={none} onClick={() => (sale.discount ? setSale((x) => ({ ...x, discount: 0, boss: null })) : setUi('discount'))}>{sale.discount ? 'No discount' : 'Discount'}</button><button className="btn grey" disabled={none} onClick={() => setSale(empty)}>Clear</button></div>
         <button className="paybtn" disabled={none} onClick={onPay}><span>Take payment</span><strong>{c.naira(t.total)}</strong></button>
       </footer>
     </div>
@@ -152,7 +154,7 @@ export function PickCustomer({ s, me, say, onClose, onPick }) {
   const list = s.customers.filter((x) => (x.name + x.phone).toLowerCase().includes(q.trim().toLowerCase()))
   async function create() {
     const id = c.uid()
-    await commit((x) => ({ ...x, customers: [{ id, name: q.trim(), phone: '', limit: 0, owe: 0, spent: 0 }, ...x.customers] }))
+    try { await act('customer', { id, name: q.trim().slice(0, 60), phone: '', limit: 0 }, { by: me.id }) } catch (e) { return say(e.message) }
     say('Customer added'); onPick(id)
   }
   return <Sheet title="Choose a customer" onClose={onClose}>
@@ -162,7 +164,7 @@ export function PickCustomer({ s, me, say, onClose, onPick }) {
   </Sheet>
 }
 
-function Pay({ s, me, say, cart, sale, t, customer, onClose, onDone }) {
+function Pay({ s, me, say, cart, sale, t, customer, till, onClose, onDone }) {
   const [m, setM] = useState('Cash')
   const [entry, setEntry] = useState('')
   const [pays, setPays] = useState([])
@@ -181,11 +183,12 @@ function Pay({ s, me, say, cart, sale, t, customer, onClose, onDone }) {
     if (c.paidSum(next) < total) { setPays(next); setEntry(''); return }
     saving.current = true
     try {
-      const { sale: saved } = await commit((x) => {
-        const now = c.totals(x, cart, sale)
-        if (now.total !== total) throw new Error('A price changed on another screen. Close this and check the basket.')
-        return c.completeSale(x, { cart, pays: next, customerId: sale.customerId, discount: sale.discount, staff: me.name })
-      })
+      const op = await act('sale', (x, n) => {
+        const d = c.makeSale(x, { cart, pays: next, customerId: sale.customerId, discount: sale.discount, till: n })
+        if (d.total !== total) throw new Error('A price changed on another screen. Close this and check the basket.')
+        return d
+      }, { by: me.id, ok: sale.discount && sale.boss !== me.id ? sale.boss : null })
+      const saved = { ...op.data, id: op.id, at: op.at, till: op.till, staff: me.name }
       setPays(next); setDone(saved); onDone()
     } catch (e) { say(e.message) }
     saving.current = false

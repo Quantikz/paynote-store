@@ -1,7 +1,8 @@
-// All shop rules live here as pure functions on one state object, so they can be tested without a browser.
+// All shop rules live here as pure functions on one state object. The till and the server both run this file, so they
+// can never disagree. Every change is an operation { id, type, at, by, till, ok, data } passed to apply().
 // Money is whole naira. Quantities may be fractional for goods sold by the kilo.
 
-export const VERSION = 1
+export const VERSION = 2
 export const METHODS = ['Cash', 'Transfer', 'Card', 'Credit']
 export const ROLES = ['Cashier', 'Manager', 'Stock keeper', 'Owner']
 
@@ -48,7 +49,7 @@ export function totals(state, cart, { customerId, discount = 0 } = {}) {
   // Prices already include VAT, so it is taken out of the discounted price.
   const rate = state.shop.vatRate || 0
   const vat = sub ? Math.round(((vatable * (total / sub)) * rate) / (100 + rate)) : 0
-  return { lines, sub, member, disc, total, vat }
+  return { lines, sub, member, manual: disc - member > 0 ? disc - member : 0, disc, total, vat }
 }
 
 export const paidSum = (pays) => pays.reduce((a, p) => a + p.a, 0)
@@ -60,88 +61,243 @@ export function addPay(pays, method, amount, total) {
   return a > 0 && left > 0 ? [...pays, { m: method, a }] : pays
 }
 
-const log = (s, who, what) => ({ ...s, log: [{ at: Date.now(), who, what }, ...s.log].slice(0, 2000) })
-export const openShift = (s) => s.shifts.find((x) => !x.closedAt)
-function withShift(s, staff) {
-  return openShift(s) ? s : { ...s, shifts: [{ id: uid(), openedAt: Date.now(), by: staff, float: 0, outs: [] }, ...s.shifts] }
+
+// ---- operations ----
+const fail = (m) => { throw new Error(m) }
+const isNum = (v, max = 1e12) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= max
+const isInt = (v) => isNum(v) && Number.isInteger(v)
+const isStr = (v, max = 200) => typeof v === 'string' && v.length <= max
+const isId = (v) => typeof v === 'string' && /^[\w-]{1,80}$/.test(v)
+const need = (ok, what) => ok || fail(`This record is damaged (${what})`)
+
+const PERMIT = {
+  sale: 'sell', hold: 'sell', unhold: 'sell', refund: 'refund', repay: 'customers', customer: 'customers', shiftOpen: 'cashup', shiftClose: 'cashup',
+  payOut: 'cashup', receive: 'receive', product: 'products', removeProduct: 'products', staff: 'staff', shop: 'staff',
+}
+export const TYPES = Object.keys(PERMIT)
+export const makeOp = (type, data, { by, till = 1, ok = null }) => ({ id: uid(), type, at: Date.now(), by, till, ok, data })
+
+export function checkOp(op) {
+  need(op && typeof op === 'object' && isId(op.id), 'id')
+  need(TYPES.includes(op.type), 'type')
+  need(Number.isInteger(op.at) && op.at > 1.7e12 && op.at < Date.now() + 864e5, 'time')
+  need(isId(op.by), 'staff'); need(isInt(op.till) && op.till > 0, 'till'); need(op.ok == null || isId(op.ok), 'approval')
+  need(op.data && typeof op.data === 'object', 'details')
+  return op
 }
 
-export function completeSale(s0, { cart, pays, customerId = null, discount = 0, staff }) {
-  let s = withShift(s0, staff)
+const put = (list, item) => (list.some((x) => x.id === item.id) ? list.map((x) => (x.id === item.id ? item : x)) : [item, ...list])
+const patch = (list, id, fn) => list.map((x) => (x.id === id ? fn(x) : x))
+export const openShift = (s, till = 1) => s.shifts.find((x) => !x.closedAt && x.till === till)
+export const nextSeq = (s, till = 1) => 1 + s.sales.reduce((a, x) => (x.till === till && x.seq > a ? x.seq : a), 1000)
+export const saleNo = (till, seq) => (till === 1 ? String(seq) : `${till}-${seq}`)
+export const cashIn = (sale) => sale.pays.filter((p) => p.m === 'Cash').reduce((a, p) => a + p.a, 0) - sale.change
+const creditOf = (sale) => sale.pays.filter((p) => p.m === 'Credit').reduce((a, p) => a + p.a, 0)
+
+// Works out a sale on the till. The result is a finished fact: goods have left and money has changed hands,
+// so the server records it as it happened even if prices have changed since.
+export function makeSale(s, { cart, pays, customerId = null, discount = 0, till = 1 }) {
   const t = totals(s, cart, { customerId, discount })
-  if (!t.lines.length) throw new Error('The basket is empty')
-  if (paidSum(pays) < t.total) throw new Error('The sale is not fully paid')
-  const credit = pays.filter((p) => p.m === 'Credit').reduce((a, p) => a + p.a, 0)
+  if (!t.lines.length) fail('The basket is empty')
+  if (paidSum(pays) < t.total) fail('The sale is not fully paid')
+  const credit = creditOf({ pays })
   const cust = s.customers.find((c) => c.id === customerId)
   if (credit) {
-    if (!cust) throw new Error('Choose a customer before selling on credit')
-    if (cust.owe + credit > cust.limit) throw new Error(`${cust.name} would go over the ${naira(cust.limit)} credit limit`)
+    if (!cust) fail('Choose a customer before selling on credit')
+    if (cust.owe + credit > cust.limit) fail(`${cust.name} would go over the ${naira(cust.limit)} credit limit`)
   }
-  const at = Date.now()
-  const sale = {
-    id: uid(), no: s.nextNo, at, staff, shift: openShift(s).id, customerId, customer: cust?.name ?? '',
-    lines: t.lines, sub: t.sub, disc: t.disc, total: t.total, vat: t.vat, pays, change: paidSum(pays) - t.total,
-  }
-  s = {
-    ...s, nextNo: s.nextNo + 1, sales: [sale, ...s.sales],
-    products: s.products.map((p) => {
-      const l = t.lines.find((x) => x.pid === p.id)
-      return l ? { ...p, stock: r3(p.stock - l.qty) } : p
-    }),
-    customers: s.customers.map((c) => (c.id === customerId
-      ? { ...c, spent: (c.spent || 0) + t.total, owe: c.owe + credit, dueAt: credit && !c.owe ? at + 14 * 864e5 : c.dueAt }
-      : c)),
-  }
-  return { state: s, sale }
+  const seq = nextSeq(s, till)
+  return { seq, no: saleNo(till, seq), customerId, customer: cust?.name ?? '', lines: t.lines, sub: t.sub, member: t.member, disc: t.disc, vat: t.vat, total: t.total, pays, change: paidSum(pays) - t.total }
 }
 
-export const cashIn = (sale) => sale.pays.filter((p) => p.m === 'Cash').reduce((a, p) => a + p.a, 0) - sale.change
-
-export function refundSale(s, id, staff) {
-  const sale = s.sales.find((x) => x.id === id)
-  if (!sale || sale.refundedAt) throw new Error('This sale was already refunded')
-  s = withShift(s, staff)
-  const credit = sale.pays.filter((p) => p.m === 'Credit').reduce((a, p) => a + p.a, 0)
-  const cust = s.customers.find((c) => c.id === sale.customerId)
-  // Credit already repaid by the customer comes back to them as cash.
-  const creditBack = Math.min(credit, cust?.owe ?? 0)
-  return log({
-    ...s,
-    sales: s.sales.map((x) => (x.id === id
-      ? { ...x, refundedAt: Date.now(), refundedBy: staff, refundShift: openShift(s).id, refundCash: cashIn(x) + credit - creditBack } : x)),
-    products: s.products.map((p) => {
-      const l = sale.lines.find((x) => x.pid === p.id)
-      return l ? { ...p, stock: r3(p.stock + l.qty) } : p
-    }),
-    customers: s.customers.map((c) => (c.id === sale.customerId
-      ? { ...c, spent: Math.max(0, (c.spent || 0) - sale.total), owe: c.owe - creditBack } : c)),
-  }, staff, `Refunded sale ${sale.no}, ${naira(sale.total)}`)
+function checkSale(d, till) {
+  need(isInt(d.seq) && d.no === saleNo(till, d.seq), 'sale number')
+  need(d.customerId === null || isId(d.customerId), 'customer'); need(isStr(d.customer), 'customer')
+  need(Array.isArray(d.lines) && d.lines.length > 0 && d.lines.length <= 500, 'items')
+  for (const l of d.lines) need(isId(l.pid) && isStr(l.name) && isStr(l.unit, 20) && isNum(l.qty, 1e6) && l.qty > 0 && isInt(l.price) && isInt(l.cost) && typeof l.vat === 'boolean' && l.sum === lineTotal(l.price, l.qty), 'item')
+  need(d.sub === d.lines.reduce((a, l) => a + l.sum, 0), 'subtotal')
+  need(isInt(d.disc) && isInt(d.member) && d.member <= d.disc && d.disc <= d.sub && d.total === d.sub - d.disc && isInt(d.vat) && d.vat <= d.total, 'total')
+  need(Array.isArray(d.pays) && d.pays.length <= 50 && d.pays.every((p) => METHODS.includes(p.m) && isInt(p.a) && p.a > 0), 'payment')
+  const cash = d.pays.filter((p) => p.m === 'Cash').reduce((a, p) => a + p.a, 0)
+  need(d.change === paidSum(d.pays) - d.total && d.change >= 0 && d.change <= cash, 'change')
+  need(!creditOf(d) || d.customerId, 'credit')
 }
 
-export function repay(s, customerId, amount, method, staff) {
-  s = withShift(s, staff)
-  const c = s.customers.find((x) => x.id === customerId)
-  const a = Math.min(whole(amount), c.owe)
-  if (a <= 0) throw new Error('Enter an amount they owe')
-  return log({
-    ...s,
-    customers: s.customers.map((x) => (x.id === customerId ? { ...x, owe: x.owe - a } : x)),
-    repayments: [{ id: uid(), at: Date.now(), customerId, name: c.name, a, m: method, staff, shift: openShift(s).id }, ...s.repayments],
-  }, staff, `${c.name} paid back ${naira(a)} by ${method.toLowerCase()}`)
+const fields = {
+  shop: { name: 60, kind: 40, address: 200, phone: 40, tin: 40, footer: 200, bank: 60, accountName: 80, accountNo: 40 },
+  product: { name: 60, unit: 20, cat: 24, barcode: 60, expiry: 10, tint: 9 },
 }
 
-export function startShift(s, float, staff) {
-  const open = openShift(s)
-  if (open) return { ...s, shifts: s.shifts.map((x) => (x.id === open.id ? { ...x, float: whole(float) } : x)) }
-  return { ...s, shifts: [{ id: uid(), openedAt: Date.now(), by: staff, float: whole(float), outs: [] }, ...s.shifts] }
+const DO = {
+  sale(s, op, me, log) {
+    const d = op.data
+    checkSale(d, op.till)
+    if (d.disc > d.member && !op.ok && can(me.role, 'discount') !== 'yes') fail('A discount needs a manager')
+    const shift = openShift(s, op.till) ?? { id: 'shift-' + op.id, till: op.till, openedAt: op.at, by: me.name, float: 0, outs: [] }
+    const credit = creditOf(d)
+    const cust = s.customers.find((c) => c.id === d.customerId)
+    if (credit && !cust) fail('The customer for this credit sale no longer exists')
+    if (credit && cust.owe + credit > cust.limit) log(`${cust.name} went over the credit limit on sale ${d.no}`)
+    const sale = { id: op.id, seq: d.seq, no: d.no, at: op.at, till: op.till, staff: me.name, shift: shift.id, customerId: d.customerId, customer: d.customer, lines: d.lines, sub: d.sub, disc: d.disc, total: d.total, vat: d.vat, pays: d.pays, change: d.change }
+    return {
+      ...s, sales: put(s.sales, sale), shifts: put(s.shifts, shift),
+      products: s.products.map((p) => { const q = d.lines.filter((l) => l.pid === p.id).reduce((a, l) => a + l.qty, 0); return q ? { ...p, stock: r3(p.stock - q) } : p }),
+      customers: d.customerId ? patch(s.customers, d.customerId, (c) => ({ ...c, spent: (c.spent || 0) + d.total, owe: c.owe + credit, dueAt: credit && !c.owe ? op.at + 14 * 864e5 : c.dueAt ?? null })) : s.customers,
+    }
+  },
+  refund(s, op, me, log) {
+    const sale = s.sales.find((x) => x.id === op.data.id) ?? fail('That sale was not found')
+    if (sale.refundedAt) fail(`Sale ${sale.no} was already refunded`)
+    const shift = openShift(s, op.till) ?? { id: 'shift-' + op.id, till: op.till, openedAt: op.at, by: me.name, float: 0, outs: [] }
+    const credit = creditOf(sale)
+    // Credit the customer already paid back returns to them as cash.
+    const creditBack = Math.min(credit, s.customers.find((c) => c.id === sale.customerId)?.owe ?? 0)
+    log(`Refunded sale ${sale.no}, ${naira(sale.total)}`)
+    return {
+      ...s, shifts: put(s.shifts, shift),
+      sales: patch(s.sales, sale.id, (x) => ({ ...x, refundedAt: op.at, refundedBy: s.staff.find((y) => y.id === op.ok)?.name ?? me.name, refundShift: shift.id, refundCash: cashIn(x) + credit - creditBack })),
+      products: s.products.map((p) => { const q = sale.lines.filter((l) => l.pid === p.id).reduce((a, l) => a + l.qty, 0); return q ? { ...p, stock: r3(p.stock + q) } : p }),
+      customers: sale.customerId ? patch(s.customers, sale.customerId, (c) => ({ ...c, spent: Math.max(0, (c.spent || 0) - sale.total), owe: c.owe - creditBack })) : s.customers,
+    }
+  },
+  repay(s, op, me, log) {
+    const c = s.customers.find((x) => x.id === op.data.customerId) ?? fail('That customer was not found')
+    need(['Cash', 'Transfer', 'Card'].includes(op.data.m), 'payment')
+    const a = Math.min(whole(op.data.a), c.owe)
+    if (a <= 0) fail('Enter an amount they owe')
+    const shift = openShift(s, op.till) ?? { id: 'shift-' + op.id, till: op.till, openedAt: op.at, by: me.name, float: 0, outs: [] }
+    log(`${c.name} paid back ${naira(a)} by ${op.data.m.toLowerCase()}`)
+    return { ...s, shifts: put(s.shifts, shift), customers: patch(s.customers, c.id, (x) => ({ ...x, owe: x.owe - a })), repayments: put(s.repayments, { id: op.id, at: op.at, customerId: c.id, name: c.name, a, m: op.data.m, staff: me.name, shift: shift.id }) }
+  },
+  customer(s, op, me) {
+    const d = op.data
+    need(isId(d.id) && isStr(d.name, 60) && isStr(d.phone, 40) && isInt(d.limit), 'customer')
+    if (!d.name.trim()) fail('Give the customer a name')
+    const old = s.customers.find((x) => x.id === d.id)
+    const limit = can(me.role, 'reports') === 'yes' ? d.limit : old?.limit ?? 0
+    return { ...s, customers: put(s.customers, { owe: 0, spent: 0, dueAt: null, ...old, id: d.id, name: d.name.trim(), phone: d.phone, limit }) }
+  },
+  shiftOpen(s, op, me) {
+    need(isInt(op.data.float), 'opening cash')
+    const open = openShift(s, op.till)
+    return { ...s, shifts: put(s.shifts, open ? { ...open, float: op.data.float } : { id: op.id, till: op.till, openedAt: op.at, by: me.name, float: op.data.float, outs: [] }) }
+  },
+  payOut(s, op, me, log) {
+    need(isInt(op.data.a) && isStr(op.data.why), 'amount')
+    if (!op.data.a) fail('Enter an amount')
+    const shift = openShift(s, op.till) ?? { id: 'shift-' + op.id, till: op.till, openedAt: op.at, by: me.name, float: 0, outs: [] }
+    log(`Took ${naira(op.data.a)} from till ${op.till}: ${op.data.why || 'no reason given'}`)
+    return { ...s, shifts: put(s.shifts, { ...shift, outs: [...shift.outs, { a: op.data.a, why: op.data.why, at: op.at }] }) }
+  },
+  shiftClose(s, op, me, log) {
+    need(isInt(op.data.counted), 'count')
+    const open = openShift(s, op.till) ?? fail('This till is already closed')
+    const { expected } = drawer(s, open)
+    log(`Closed till ${op.till}: counted ${naira(op.data.counted)}, expected ${naira(expected)}`)
+    return { ...s, shifts: put(s.shifts, { ...open, closedAt: op.at, closedBy: me.name, counted: op.data.counted, expected }) }
+  },
+  receive(s, op, me, log) {
+    const d = op.data
+    need(isStr(d.supplier, 80) && Array.isArray(d.lines) && d.lines.length <= 500 && d.lines.every((l) => isId(l.pid) && isStr(l.name) && isNum(l.qty, 1e6) && isInt(l.cost) && (l.expiry === '' || /^\d{4}-\d\d-\d\d$/.test(l.expiry))), 'delivery')
+    const good = d.lines.filter((l) => l.qty > 0)
+    if (!good.length) fail('Add at least one product')
+    const value = good.reduce((a, l) => a + lineTotal(l.cost, l.qty), 0)
+    log(`Received ${naira(value)} of stock from ${d.supplier || 'a supplier'}`)
+    return {
+      ...s, deliveries: put(s.deliveries, { id: op.id, at: op.at, supplier: d.supplier, lines: good, value, staff: me.name }),
+      products: s.products.map((p) => { const l = good.find((x) => x.pid === p.id); if (!l) return p; const stock = r3(p.stock + l.qty); return { ...p, stock, cost: l.cost, full: Math.max(p.full, stock), expiry: l.expiry || p.expiry } }),
+    }
+  },
+  // Only the fields that changed are sent, and stock as a difference, so an edit never undoes a sale made elsewhere.
+  product(s, op, me, log) {
+    const d = op.data, set = d.set ?? {}
+    need(isId(d.id) && typeof d.add === 'number' && Number.isFinite(d.add), 'product')
+    for (const [k, v] of Object.entries(set)) {
+      if (fields.product[k]) need(isStr(v, fields.product[k]), k)
+      else if (k === 'price' || k === 'cost') need(isInt(v), k)
+      else if (k === 'low') need(isNum(v), k)
+      else if (k === 'vat') need(typeof v === 'boolean', k)
+      else if (k === 'img') need(isStr(v, 200000) && /^$|^\/products\/[\w-]+\.webp$|^data:image\/(webp|jpeg|png);base64,[\w+/=]+$/.test(v), k)
+      else fail('This record is damaged (product)')
+    }
+    const old = s.products.find((x) => x.id === d.id)
+    if (!old && !d.isNew) fail('That product was removed on another device')
+    const p = { unit: 'each', cat: '', barcode: '', expiry: '', tint: '#fff0b8', img: '', cost: 0, price: 0, low: 0, vat: false, stock: 0, full: 1, name: '', ...old, ...set, id: d.id }
+    p.name = p.name.trim(); p.stock = r3(p.stock + d.add); p.full = Math.max(old?.full ?? 0, p.stock, 1)
+    if (!p.name) fail('Give the product a name')
+    if (!p.price) fail('Set a selling price')
+    if (p.barcode && s.products.some((x) => x.id !== p.id && x.barcode === p.barcode)) fail('Another product already uses that barcode')
+    if (!old) log(`Added ${p.name}`)
+    else {
+      const diff = []
+      if (old.price !== p.price) diff.push(`price ${naira(old.price)} to ${naira(p.price)}`)
+      if (d.add) diff.push(`stock ${old.stock} to ${p.stock}`)
+      if (diff.length) log(`${p.name}: ${diff.join(', ')}`)
+    }
+    return { ...s, products: put(s.products, p) }
+  },
+  removeProduct(s, op, me, log) {
+    const p = s.products.find((x) => x.id === op.data.id)
+    if (!p) return s
+    log(`Removed ${p.name}`)
+    return { ...s, products: s.products.filter((x) => x.id !== p.id) }
+  },
+  hold(s, op, me) {
+    const d = op.data
+    need(Array.isArray(d.cart) && d.cart.length > 0 && d.cart.length <= 500 && d.cart.every((l) => Array.isArray(l) && isId(l[0]) && isNum(l[1], 1e6)) && (d.customerId === null || isId(d.customerId)) && isInt(d.discount), 'held sale')
+    return { ...s, held: put(s.held, { id: op.id, at: op.at, by: me.name, cart: d.cart, customerId: d.customerId, discount: d.discount }) }
+  },
+  unhold(s, op) {
+    if (!s.held.some((x) => x.id === op.data.id)) fail('Another till already brought that sale back')
+    return { ...s, held: s.held.filter((x) => x.id !== op.data.id) }
+  },
+  staff(s, op, me, log) {
+    const d = op.data
+    need(isId(d.id) && isStr(d.name, 40) && ROLES.includes(d.role) && typeof d.active === 'boolean', 'staff')
+    need(d.hash === undefined || (/^[0-9a-f]{64}$/.test(d.hash) && /^[0-9a-f]{32}$/.test(d.salt)), 'PIN')
+    const old = s.staff.find((x) => x.id === d.id), name = d.name.trim()
+    if (!name) fail('Give them a name')
+    if (!old && !d.hash) fail('Choose a 4 digit PIN')
+    if (s.staff.some((x) => x.id !== d.id && x.name.toLowerCase() === name.toLowerCase())) fail('Someone already has that name')
+    const one = { ...old, id: d.id, name, role: d.role, active: d.active, ...(d.hash ? { hash: d.hash, salt: d.salt } : {}) }
+    const staff = old ? patch(s.staff, d.id, () => one) : [...s.staff, one]
+    if (!staff.some((x) => x.role === 'Owner' && x.active)) fail('Keep at least one active owner')
+    log(`${old ? 'Changed' : 'Added'} staff: ${name}, ${d.role}`)
+    return { ...s, staff }
+  },
+  shop(s, op) {
+    const d = op.data
+    for (const [k, v] of Object.entries(d)) {
+      if (fields.shop[k]) need(isStr(v, fields.shop[k]), k)
+      else if (k === 'vatRate' || k === 'memberPct') need(isNum(v, 100), k)
+      else if (k === 'target') need(isInt(v), k)
+      else if (k === 'addCat' || k === 'dropCat') need(isStr(v, 24) && v.trim() && v !== 'All', k)
+      else fail('This record is damaged (settings)')
+    }
+    if (d.name !== undefined && !d.name.trim()) fail('Your shop needs a name')
+    const { addCat, dropCat, ...rest } = d
+    let cats = s.shop.cats
+    if (addCat && !cats.includes(addCat)) cats = [...cats, addCat]
+    if (dropCat) cats = cats.filter((x) => x !== dropCat)
+    return { ...s, shop: { ...s.shop, ...rest, cats } }
+  },
 }
-export function payOut(s, amount, why, staff) {
-  s = withShift(s, staff)
-  const open = openShift(s)
-  const a = whole(amount)
-  if (!a) throw new Error('Enter an amount')
-  return log({ ...s, shifts: s.shifts.map((x) => (x.id === open.id ? { ...x, outs: [...x.outs, { a, why, at: Date.now() }] } : x)) }, staff, `Took ${naira(a)} from the till: ${why || 'no reason given'}`)
+
+export function apply(s, op) {
+  checkOp(op)
+  const me = s.staff.find((x) => x.id === op.by) ?? fail('That staff member was not found')
+  // A sale already happened, so it is kept even if the person was switched off while their till was offline.
+  if (!me.active && op.type !== 'sale') fail(`${me.name} can no longer sign in`)
+  const action = PERMIT[op.type], rule = can(me.role, action)
+  const bossOk = (a) => { const b = s.staff.find((x) => x.id === op.ok); return !!b && b.active && can(b.role, a) === 'yes' }
+  if (rule === 'no') fail(`A ${me.role.toLowerCase()} cannot do that`)
+  if (rule === 'ask' && !bossOk(action)) fail('A manager has to allow that')
+  if (op.type === 'sale' && op.ok && !bossOk('discount')) fail('A manager has to allow that discount')
+  const lines = []
+  const out = DO[op.type](s, op, me, (what) => lines.push(what))
+  return lines.length ? { ...out, log: [...lines.map((what, i) => ({ id: `${op.id}-${i}`, at: op.at, who: me.name, what })), ...out.log.filter((l) => !l.id?.startsWith(op.id))] } : out
 }
+
 export function drawer(s, shift) {
   if (!shift) return { float: 0, sales: 0, repaid: 0, refunds: 0, outs: 0, expected: 0 }
   const sales = s.sales.filter((x) => x.shift === shift.id).reduce((a, x) => a + cashIn(x), 0)
@@ -150,44 +306,6 @@ export function drawer(s, shift) {
   const outs = shift.outs.reduce((a, x) => a + x.a, 0)
   return { float: shift.float, sales, repaid, refunds, outs, expected: shift.float + sales + repaid - refunds - outs }
 }
-export function closeShift(s, counted, staff) {
-  const open = openShift(s)
-  if (!open) throw new Error('No till is open')
-  const { expected } = drawer(s, open)
-  return log({ ...s, shifts: s.shifts.map((x) => (x.id === open.id ? { ...x, closedAt: Date.now(), closedBy: staff, counted, expected } : x)) },
-    staff, `Closed the till: counted ${naira(counted)}, expected ${naira(expected)}`)
-}
-
-export function receive(s, { supplier, lines }, staff) {
-  const good = lines.filter((l) => l.qty > 0)
-  if (!good.length) throw new Error('Add at least one product')
-  const value = good.reduce((a, l) => a + lineTotal(l.cost, l.qty), 0)
-  return log({
-    ...s,
-    deliveries: [{ id: uid(), at: Date.now(), supplier, lines: good, value, staff }, ...s.deliveries],
-    products: s.products.map((p) => {
-      const l = good.find((x) => x.pid === p.id)
-      if (!l) return p
-      const stock = r3(p.stock + l.qty)
-      return { ...p, stock, cost: l.cost, full: Math.max(p.full, stock), expiry: l.expiry || p.expiry }
-    }),
-  }, staff, `Received ${naira(value)} of stock from ${supplier || 'a supplier'}`)
-}
-
-export function saveProduct(s, p, staff) {
-  const old = s.products.find((x) => x.id === p.id)
-  if (!p.name?.trim()) throw new Error('Give the product a name')
-  if (!p.price) throw new Error('Set a selling price')
-  if (p.barcode && s.products.some((x) => x.id !== p.id && x.barcode === p.barcode)) throw new Error('Another product already uses that barcode')
-  const next = { ...p, name: p.name.trim(), full: Math.max(p.full || 0, p.stock, 1) }
-  const out = { ...s, products: old ? s.products.map((x) => (x.id === p.id ? next : x)) : [{ ...next, id: p.id || uid() }, ...s.products] }
-  if (!old) return log(out, staff, `Added ${next.name}`)
-  const diff = []
-  if (old.price !== next.price) diff.push(`price ${naira(old.price)} to ${naira(next.price)}`)
-  if (old.stock !== next.stock) diff.push(`stock ${old.stock} to ${next.stock}`)
-  return diff.length ? log(out, staff, `${next.name}: ${diff.join(', ')}`) : out
-}
-export const removeProduct = (s, id, staff) => log({ ...s, products: s.products.filter((p) => p.id !== id) }, staff, `Removed ${s.products.find((p) => p.id === id)?.name}`)
 
 export const isLow = (p) => p.stock <= p.low
 export const expiresSoon = (p, now = Date.now()) => {
@@ -242,21 +360,38 @@ export const KINDS = {
 
 export function newState({ shopName, kind, owner, sample }) {
   return {
-    v: VERSION, nextNo: 1001,
+    v: VERSION,
     shop: { name: shopName, kind, address: '', phone: '', tin: '', footer: 'Thank you for shopping with us', vatRate: 7.5, memberPct: sample ? 5 : 0, target: sample ? 100000 : 0, bank: '', accountName: '', accountNo: '', cats: sample ? ['Fruit', 'Vegetables'] : KINDS[kind] ?? [] },
     staff: [{ id: uid(), role: 'Owner', active: true, ...owner }],
     products: sample ? SAMPLE.map(([name, price, cost, unit, cat, img, tint, stock, full, low]) => ({ id: uid(), name, price, cost, unit, cat, img: `/products/${img}.webp`, tint, stock, full, low, vat: false, barcode: '', expiry: '' })) : [],
-    customers: sample ? [{ id: uid(), name: 'Hauwa Bello (sample)', phone: '', limit: 50000, owe: 0, spent: 0 }] : [],
+    customers: sample ? [{ id: uid(), name: 'Hauwa Bello (sample)', phone: '', limit: 50000, owe: 0, spent: 0, dueAt: null }] : [],
     sales: [], held: [], repayments: [], shifts: [], deliveries: [], log: [],
   }
 }
 
-export function checkBackup(d) {
-  const lists = ['staff', 'products', 'customers', 'sales', 'held', 'repayments', 'shifts', 'deliveries', 'log']
-  if (!d || d.v !== VERSION || !d.shop || typeof d.shop.name !== 'string' || !lists.every((k) => Array.isArray(d[k]))) throw new Error('That file is not a Paynote backup')
-  if (!d.staff.some((x) => x.role === 'Owner' && x.active && x.hash && x.salt)) throw new Error('That backup has no owner to sign in with')
+export const LISTS = ['staff', 'products', 'customers', 'sales', 'held', 'repayments', 'shifts', 'deliveries', 'log']
+
+// Version 1 had one till per device and plain sale numbers.
+export function upgrade(d) {
+  if (!d || d.v !== 1) return d
+  const { nextNo, ...rest } = d
+  return {
+    ...rest, v: 2,
+    sales: d.sales.map((x) => ({ ...x, till: 1, seq: x.no, no: String(x.no) })),
+    shifts: d.shifts.map((x) => ({ ...x, till: 1 })),
+    held: d.held.map((x) => ({ id: x.id, at: x.at, by: x.by, cart: x.cart, customerId: x.customerId ?? null, discount: x.discount ?? 0 })),
+    log: d.log.map((x, i) => ({ id: `old-${x.at}-${i}`, ...x })),
+  }
+}
+
+export function checkBackup(raw) {
+  const d = upgrade(raw)
+  if (!d || d.v !== VERSION || !d.shop || typeof d.shop.name !== 'string' || !Array.isArray(d.shop.cats) || !LISTS.every((k) => Array.isArray(d[k]))) fail('That file is not a Paynote backup')
+  if (!LISTS.every((k) => d[k].every((x) => x && isId(x.id)) && new Set(d[k].map((x) => x.id)).size === d[k].length)) fail('That backup has a damaged record in it')
+  if (!d.staff.some((x) => x.role === 'Owner' && x.active && x.hash && x.salt) || !d.staff.every((x) => ROLES.includes(x.role) && isStr(x.name))) fail('That backup has no owner to sign in with')
   const num = (v) => typeof v === 'number' && Number.isFinite(v)
-  if (!d.products.every((p) => typeof p.name === 'string' && num(p.price) && num(p.stock) && (!p.img || /^(\/products\/|data:image\/)/.test(p.img)))) throw new Error('That backup has a damaged product in it')
+  if (!d.products.every((p) => isStr(p.name) && num(p.price) && num(p.stock) && (!p.img || (isStr(p.img, 200000) && /^(\/products\/[\w-]+\.webp$|data:image\/)/.test(p.img))))) fail('That backup has a damaged product in it')
+  if (!d.sales.every((x) => num(x.total) && num(x.at) && num(x.seq) && Array.isArray(x.lines) && Array.isArray(x.pays)) || !d.customers.every((x) => isStr(x.name) && num(x.owe)) || !d.shifts.every((x) => num(x.float) && Array.isArray(x.outs))) fail('That backup has a damaged record in it')
   return d
 }
 

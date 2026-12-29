@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import * as c from './core.js'
-import { commit, hashPin, newSalt } from './store.js'
+import { act, api, forget, getMeta, goOnline, hashPin, hasServer, newSalt, replaceShop, useStore } from './store.js'
 import { download, Field, Icon, I, Liquid, Photo, Scanner, Sheet, shrink, Stepper, Tabs } from './ui.jsx'
 import { Receipt } from './Receipt.jsx'
 
@@ -41,7 +41,7 @@ export function Sales({ s, say, approve, me }) {
       {list.length > n && <button className="btn grey full" onClick={() => setN(n + 40)}>Show more</button>}</section>
     {x && <Sheet title={`Sale ${x.no}`} onClose={() => setOpen(null)}><p>{when(x.at)}, served by {x.staff}{x.customer && ` for ${x.customer}`}</p>{x.lines.map((l) => <p className="kv" key={l.pid}><span>{l.name} × {l.qty}</span><b>{c.naira(l.sum)}</b></p>)}{x.disc > 0 && <p className="kv"><span>Discount</span><b>{c.naira(-x.disc)}</b></p>}<p className="kv sum"><span>Total</span><b>{c.naira(x.total)}</b></p>{x.pays.map((p, i) => <p className="kv" key={i}><span>{p.m}</span><b>{c.naira(p.a)}</b></p>)}
       <Receipt shop={s.shop} sale={x} customer={s.customers.find((y) => y.id === x.customerId)} />
-      {x.refundedAt ? <p><b>Refunded by {x.refundedBy}, {when(x.refundedAt)}</b></p> : <button className="btn red full" onClick={() => approve('refund', `Refund sale ${x.no}, ${c.naira(x.total)}`, async (boss) => { try { await commit((z) => c.refundSale(z, x.id, boss.name)); say('Refunded. The goods are back in stock.') } catch (e) { say(e.message) } }, true)}>Refund this sale</button>}</Sheet>}
+      {x.refundedAt ? <p><b>Refunded by {x.refundedBy}, {when(x.refundedAt)}</b></p> : <button className="btn red full" onClick={() => approve('refund', `Refund sale ${x.no}, ${c.naira(x.total)}`, async (boss) => { try { await act('refund', { id: x.id }, { by: me.id, ok: boss.id === me.id ? null : boss.id }); say('Refunded. The goods are back in stock.') } catch (e) { say(e.message) } }, true)}>Refund this sale</button>}</Sheet>}
   </>
 }
 
@@ -69,9 +69,9 @@ function Product({ s, me, say, p, onClose }) {
   async function save(e) {
     e.preventDefault()
     try {
-      const v = { ...f, price: c.whole(f.price), cost: c.whole(f.cost), stock: c.qtyOf(f.stock), low: c.qtyOf(f.low), barcode: f.barcode.trim(), tint: f.tint || c.tintFor(f.name) }
-      if (p.id && v.stock === p.stock) delete v.stock // keep sales made on another tab while this was open
-      await commit((x) => { const now = x.products.find((y) => y.id === p.id); return c.saveProduct(x, { ...now, ...v, stock: v.stock ?? now.stock }, me.name) })
+      const v = { name: f.name.trim(), price: c.whole(f.price), cost: c.whole(f.cost), unit: f.unit, cat: f.cat, barcode: f.barcode.trim(), low: c.qtyOf(f.low), vat: f.vat, expiry: f.expiry, img: f.img, tint: f.tint || c.tintFor(f.name) }
+      const changed = Object.fromEntries(Object.entries(v).filter(([k, x]) => !p.id || x !== p[k]))
+      await act('product', { id: p.id || c.uid(), isNew: !p.id, set: changed, add: Math.round((c.qtyOf(f.stock) - (p.id ? p.stock : 0)) * 1000) / 1000 }, { by: me.id })
       say(p.id ? 'Saved' : `${f.name} added`); onClose()
     } catch (err) { say(err.message) }
   }
@@ -85,7 +85,7 @@ function Product({ s, me, say, p, onClose }) {
     <Field label="Expiry date" id="ex" type="date" value={f.expiry} onChange={set('expiry')} />
     <label className="switch"><span><b>Price includes VAT</b><small>Turn on for goods that carry VAT. Ask your accountant which ones do.</small></span><input type="checkbox" checked={f.vat} onChange={set('vat')} /></label>
     <button className="btn full tall">{p.id ? 'Save product' : 'Add product'}</button>
-    {p.id && <button type="button" className="btn red full" onClick={async () => { if (!sure) return setSure(true); await commit((x) => c.removeProduct(x, p.id, me.name)); say('Product removed'); onClose() }}>{sure ? 'Tap again to remove it for good' : 'Remove product'}</button>}
+    {p.id && <button type="button" className="btn red full" onClick={async () => { if (!sure) return setSure(true); try { await act('removeProduct', { id: p.id }, { by: me.id }); say('Product removed'); onClose() } catch (e) { say(e.message) } }}>{sure ? 'Tap again to remove it for good' : 'Remove product'}</button>}
   </form>{scan && <Scanner onClose={() => setScan(false)} onCode={(v) => { setF((x) => ({ ...x, barcode: v })); setScan(false) }} />}</Sheet>
 }
 
@@ -96,7 +96,7 @@ export function Deliveries({ s, me, say }) {
   const value = lines.reduce((a, l) => a + c.lineTotal(l.cost, l.qty), 0)
   const suppliers = [...new Set(s.deliveries.map((d) => d.supplier).filter(Boolean))]
   async function save() {
-    try { await commit((x) => c.receive(x, { supplier: sup.trim(), lines }, me.name)); say('Stock updated'); setLines([]); setSup('') } catch (e) { say(e.message) }
+    try { await act('receive', { supplier: sup.trim().slice(0, 80), lines: lines.map((l) => ({ pid: l.pid, name: s.products.find((p) => p.id === l.pid)?.name ?? '', qty: l.qty, cost: l.cost, expiry: l.expiry })) }, { by: me.id }); say('Stock updated'); setLines([]); setSup('') } catch (e) { say(e.message) }
   }
   return <>
     <Head title="Deliveries" sub="Count what came off the van and your stock goes up" />
@@ -122,8 +122,7 @@ export function Customers({ s, me, say }) {
   const phone = x?.phone.replace(/\D/g, '').replace(/^0/, '234') ?? ''
   const save = async (e) => {
     e.preventDefault(); if (!edit.name.trim()) return
-    const v = { ...edit, name: edit.name.trim(), limit: c.whole(edit.limit) }
-    await commit((z) => ({ ...z, customers: v.id ? z.customers.map((y) => (y.id === v.id ? { ...y, name: v.name, phone: v.phone, limit: limitOk ? v.limit : y.limit } : y)) : [{ ...v, id: c.uid(), owe: 0, spent: 0, limit: limitOk ? v.limit : 0 }, ...z.customers] }))
+    try { await act('customer', { id: edit.id ?? c.uid(), name: edit.name.trim(), phone: edit.phone.slice(0, 40), limit: c.whole(edit.limit) }, { by: me.id }) } catch (err) { return say(err.message) }
     say('Saved'); setEdit(null)
   }
   return <>
@@ -133,7 +132,7 @@ export function Customers({ s, me, say }) {
         <div className="trio"><button className="btn" disabled={!x.owe} onClick={() => setPay(true)}>Record payment</button>{x.owe > 0 && <a className="btn white" target="_blank" rel="noopener noreferrer" href={`https://wa.me/${phone}?text=${encodeURIComponent(`Hello ${x.name}, this is ${s.shop.name}. Your balance is ${c.naira(x.owe)}. Thank you.`)}`}>WhatsApp reminder</a>}<button className="btn white" onClick={() => setEdit(x)}>Edit</button></div>
         {s.repayments.some((r) => r.customerId === x.id) && <section className="card"><h2>Payments</h2>{s.repayments.filter((r) => r.customerId === x.id).slice(0, 10).map((r) => <p className="kv" key={r.id}><span>{r.m}<small>{when(r.at)}</small></span><b>{c.naira(r.a)}</b></p>)}</section>}</div>}</div>}
     {edit && <Sheet title={edit.id ? 'Edit customer' : 'Add a customer'} onClose={() => setEdit(null)}><form onSubmit={save}><Field label="Name" id="cn" value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} required maxLength={60} /><Field label="Phone, for receipts and reminders" id="cp" type="tel" value={edit.phone} onChange={(e) => setEdit({ ...edit, phone: e.target.value })} />{limitOk && <Field label="Credit limit (₦)" id="cl" inputMode="numeric" value={edit.limit} onChange={(e) => setEdit({ ...edit, limit: e.target.value })} hint="Leave at 0 if they always pay at once" />}<button className="btn full tall">Save customer</button></form></Sheet>}
-    {pay && <Repay x={x} onClose={() => setPay(false)} onPay={async (a, m) => { try { await commit((z) => c.repay(z, x.id, a, m, me.name)); say('Payment recorded'); setPay(false) } catch (e) { say(e.message) } }} />}
+    {pay && <Repay x={x} onClose={() => setPay(false)} onPay={async (a, m) => { try { await act('repay', { customerId: x.id, a: c.whole(a), m }, { by: me.id }); say('Payment recorded'); setPay(false) } catch (e) { say(e.message) } }} />}
   </>
 }
 function Repay({ x, onClose, onPay }) {
@@ -143,20 +142,21 @@ function Repay({ x, onClose, onPay }) {
 
 const NOTES = [[1000, '#d9e0ee'], [500, '#cdebf8'], [200, '#ffe3b3'], [100, '#e5d9ee'], [50, '#d8efc6'], [20, '#d3ebd6'], [10, '#ffd5cf'], [5, '#f6e6c8']]
 export function CashUp({ s, me, say }) {
-  const shift = c.openShift(s), d = c.drawer(s, shift)
+  const { meta } = useStore(), till = meta?.till ?? 1
+  const shift = c.openShift(s, till), d = c.drawer(s, shift)
   const [n, setN] = useState({}), [fl, setFl] = useState(''), [out, setOut] = useState(null), [sure, setSure] = useState(false)
   const count = NOTES.reduce((a, [v]) => a + v * (n[v] || 0), 0), diff = count - d.expected
   const set = (v, q) => { setSure(false); setN({ ...n, [v]: Math.max(0, Math.round(q) || 0) }) }
   const past = s.shifts.filter((x) => x.closedAt)
   return <>
-    <Head title="Cash-up" sub={shift ? `Till opened ${when(shift.openedAt)} by ${shift.by}` : 'The till is closed'}>{shift && <button className="btn white" onClick={() => setOut({ a: '', why: '' })}>Take cash out</button>}</Head>
-    {!shift ? <section className="card"><h2>Open the till</h2><form onSubmit={async (e) => { e.preventDefault(); await commit((x) => c.startShift(x, fl, me.name)); say('Till open'); setFl('') }}><Field label="Cash in the drawer to start with (₦)" id="fl" inputMode="numeric" value={fl} onChange={(e) => setFl(e.target.value)} /><button className="btn full tall">Open till</button></form></section>
+    <Head title="Cash-up" sub={shift ? `Till ${till} opened ${when(shift.openedAt)} by ${shift.by}` : `Till ${till} is closed`}>{shift && <button className="btn white" onClick={() => setOut({ a: '', why: '' })}>Take cash out</button>}</Head>
+    {!shift ? <section className="card"><h2>Open the till</h2><form onSubmit={async (e) => { e.preventDefault(); try { await act('shiftOpen', { float: c.whole(fl) }, { by: me.id }); say('Till open'); setFl('') } catch (err) { say(err.message) } }}><Field label="Cash in the drawer to start with (₦)" id="fl" inputMode="numeric" value={fl} onChange={(e) => setFl(e.target.value)} /><button className="btn full tall">Open till</button></form></section>
       : <div className="cols"><section className="card"><h2>Count the drawer</h2>{NOTES.map(([v, col]) => <div className="note" key={v}><b style={{ background: col }}>{c.naira(v)}</b><Stepper name={`${v} naira`} value={<input className="qty" aria-label={`How many ${v} naira`} inputMode="numeric" value={n[v] ?? ''} placeholder="0" onChange={(e) => set(v, Number(e.target.value.replace(/\D/g, '')))} />} onDec={() => set(v, (n[v] || 0) - 1)} onInc={() => set(v, (n[v] || 0) + 1)} /><span>{c.naira(v * (n[v] || 0))}</span></div>)}<hr />
-        <form className="join" onSubmit={async (e) => { e.preventDefault(); await commit((x) => c.startShift(x, fl, me.name)); say('Opening cash updated'); setFl('') }}><input id="fl2" aria-label="Correct the opening cash" placeholder={`Opening cash ${c.naira(d.float)}`} inputMode="numeric" value={fl} onChange={(e) => setFl(e.target.value)} /><button className="btn grey" disabled={!fl}>Change</button></form>
+        <form className="join" onSubmit={async (e) => { e.preventDefault(); try { await act('shiftOpen', { float: c.whole(fl) }, { by: me.id }); say('Opening cash updated'); setFl('') } catch (err) { say(err.message) } }}><input id="fl2" aria-label="Correct the opening cash" placeholder={`Opening cash ${c.naira(d.float)}`} inputMode="numeric" value={fl} onChange={(e) => setFl(e.target.value)} /><button className="btn grey" disabled={!fl}>Change</button></form>
         {[['Opening cash', d.float], ['Cash sales', d.sales], ['Customers paid back', d.repaid], ['Cash refunds', -d.refunds], ['Taken out', -d.outs]].filter((x, i) => i < 2 || x[1]).map(([k, v]) => <p className="kv" key={k}><span>{k}</span><b>{c.naira(v)}</b></p>)}<p className="kv sum"><span>Drawer should hold</span><b>{c.naira(d.expected)}</b></p></section>
-        <section className="tank big tallest"><Liquid level={count ? Math.min(1, count / Math.max(1, d.expected)) * 0.7 : 0} color={!diff ? 'var(--yellow)' : Math.abs(diff) < 1000 ? '#ffe07a' : '#ff9f8f'} h={34} /><div><span>{me.name}</span></div><div><span>Counted</span><strong>{c.naira(count)}</strong><b className="diff">{!diff ? 'Exactly right' : `${c.naira(Math.abs(diff))} ${diff < 0 ? 'short' : 'over'}`}</b><button className="btn full tall" onClick={async () => { if (diff && !sure) return setSure(true); await commit((x) => c.closeShift(x, count, me.name)); setN({}); setSure(false); say('Till closed') }}>{sure ? 'Tap again to close anyway' : 'Close till'}</button></div></section></div>}
-    {past.length > 0 && <section className="card"><h2>Past cash-ups</h2>{past.slice(0, 14).map((x) => { const g = x.counted - x.expected; return <p className="kv" key={x.id}><span>{x.closedBy}<small>{when(x.closedAt)}, counted {c.naira(x.counted)}</small></span><b className={g < 0 ? 'warn' : ''}>{g ? `${c.naira(Math.abs(g))} ${g < 0 ? 'short' : 'over'}` : 'Exact'}</b></p> })}</section>}
-    {out && <Sheet title="Take cash out" onClose={() => setOut(null)}><form onSubmit={async (e) => { e.preventDefault(); try { await commit((x) => c.payOut(x, out.a, out.why.trim(), me.name)); say('Recorded'); setOut(null) } catch (err) { say(err.message) } }}><Field label="Amount (₦)" id="oa" inputMode="numeric" value={out.a} onChange={(e) => setOut({ ...out, a: e.target.value })} autoFocus /><Field label="What for?" id="ow" value={out.why} onChange={(e) => setOut({ ...out, why: e.target.value })} placeholder="Diesel, change, bank" required /><button className="btn full tall">Record it</button></form></Sheet>}
+        <section className="tank big tallest"><Liquid level={count ? Math.min(1, count / Math.max(1, d.expected)) * 0.7 : 0} color={!diff ? 'var(--yellow)' : Math.abs(diff) < 1000 ? '#ffe07a' : '#ff9f8f'} h={34} /><div><span>{me.name}</span></div><div><span>Counted</span><strong>{c.naira(count)}</strong><b className="diff">{!diff ? 'Exactly right' : `${c.naira(Math.abs(diff))} ${diff < 0 ? 'short' : 'over'}`}</b><button className="btn full tall" onClick={async () => { if (diff && !sure) return setSure(true); try { await act('shiftClose', { counted: count }, { by: me.id }); setN({}); setSure(false); say('Till closed') } catch (err) { say(err.message) } }}>{sure ? 'Tap again to close anyway' : 'Close till'}</button></div></section></div>}
+    {past.length > 0 && <section className="card"><h2>Past cash-ups</h2>{past.slice(0, 14).map((x) => { const g = x.counted - x.expected; return <p className="kv" key={x.id}><span>Till {x.till}, {x.closedBy}<small>{when(x.closedAt)}, counted {c.naira(x.counted)}</small></span><b className={g < 0 ? 'warn' : ''}>{g ? `${c.naira(Math.abs(g))} ${g < 0 ? 'short' : 'over'}` : 'Exact'}</b></p> })}</section>}
+    {out && <Sheet title="Take cash out" onClose={() => setOut(null)}><form onSubmit={async (e) => { e.preventDefault(); try { await act('payOut', { a: c.whole(out.a), why: out.why.trim().slice(0, 200) }, { by: me.id }); say('Recorded'); setOut(null) } catch (err) { say(err.message) } }}><Field label="Amount (₦)" id="oa" inputMode="numeric" value={out.a} onChange={(e) => setOut({ ...out, a: e.target.value })} autoFocus /><Field label="What for?" id="ow" value={out.why} onChange={(e) => setOut({ ...out, why: e.target.value })} placeholder="Diesel, change, bank" required /><button className="btn full tall">Record it</button></form></Sheet>}
   </>
 }
 
@@ -173,12 +173,7 @@ export function Staff({ s, me, say }) {
     const extra = {}
     if (e.pin) { extra.salt = newSalt(); extra.hash = await hashPin(e.pin, extra.salt) }
     try {
-      await commit((x) => {
-        const v = { id: e.id || c.uid(), name, role: e.role, active: e.active }
-        const staff = e.id ? x.staff.map((y) => (y.id === e.id ? { ...y, ...v, ...extra } : y)) : [...x.staff, { ...v, ...extra }]
-        if (!staff.some((y) => y.role === 'Owner' && y.active)) throw new Error('Keep at least one active owner')
-        return { ...x, staff, log: [{ at: Date.now(), who: me.name, what: `${e.id ? 'Changed' : 'Added'} staff: ${name}, ${e.role}` }, ...x.log] }
-      }); say('Saved'); setE(null)
+      await act('staff', { id: e.id || c.uid(), name, role: e.role, active: e.active, ...extra }, { by: me.id }); say('Saved'); setE(null)
     } catch (err) { say(err.message) }
   }
   const mark = { yes: ['Yes', 'y'], ask: ['Asks first', 'a'], no: ['No', ''] }
@@ -192,15 +187,18 @@ export function Staff({ s, me, say }) {
 }
 
 export function Settings({ s, me, say }) {
+  const { meta } = useStore()
   const [f, setF] = useState(s.shop), [cat, setCat] = useState(''), [file, setFile] = useState(null)
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
   async function save(e) {
     e.preventDefault()
     if (!f.name.trim()) return say('Your shop needs a name')
     const v = { ...f, name: f.name.trim(), target: c.whole(f.target), memberPct: Math.min(100, Number(f.memberPct) || 0), vatRate: Math.min(100, Number(f.vatRate) || 0) }
-    await commit((x) => ({ ...x, shop: { ...v, cats: x.shop.cats } })); say('Settings saved')
+    const { cats: _, kind: __, ...all } = v
+    try { await act('shop', Object.fromEntries(Object.entries(all).filter(([k, x]) => x !== s.shop[k])), { by: me.id }) } catch (err) { return say(err.message) }
+    say('Settings saved')
   }
-  const cats = (fn) => commit((x) => ({ ...x, shop: { ...x.shop, cats: fn(x.shop.cats) } }))
+  const cats = (d) => act('shop', d, { by: me.id }).catch((e) => say(e.message))
   async function restore(ev) {
     const x = ev.target.files[0]; ev.target.value = ''
     if (!x) return
@@ -209,10 +207,28 @@ export function Settings({ s, me, say }) {
   return <>
     <Head title="Settings" sub={s.shop.kind} />
     <form className="cols" onSubmit={save}><section className="card"><h2>Your shop</h2><Field label="Shop name" id="s1" value={f.name} onChange={set('name')} /><Field label="Address" id="s2" value={f.address} onChange={set('address')} /><Field label="Phone" id="s3" type="tel" value={f.phone} onChange={set('phone')} /><Field label="Tax number (TIN)" id="s4" value={f.tin} onChange={set('tin')} /><Field label="Line at the bottom of receipts" id="s5" value={f.footer} onChange={set('footer')} /></section>
-      <section className="card"><h2>Money</h2><Field label="Bank for transfers" id="s6" value={f.bank} onChange={set('bank')} /><Field label="Name on the account" id="s7" value={f.accountName} onChange={set('accountName')} /><Field label="Where customers send transfers" id="s8" inputMode="numeric" value={f.accountNo} onChange={set('accountNo')} hint="Shown at the till. It stays on this device." /><div className="two"><Field label="VAT rate (%)" id="s9" inputMode="decimal" value={f.vatRate} onChange={set('vatRate')} /><Field label="Discount for saved customers (%)" id="s10" inputMode="decimal" value={f.memberPct} onChange={set('memberPct')} /></div><Field label="Daily sales target (₦)" id="s11" inputMode="numeric" value={f.target} onChange={set('target')} /><button className="btn full tall">Save settings</button></section></form>
-    <div className="cols"><section className="card"><h2>Categories</h2><div className="chips">{s.shop.cats.map((x) => <button key={x} className="chip" aria-label={`Remove ${x}`} onClick={() => cats((l) => l.filter((y) => y !== x))}>{x}<Icon d={I.x} s={16} /></button>)}</div><form className="join" onSubmit={(e) => { e.preventDefault(); const v = cat.trim(); if (v && v !== 'All' && !s.shop.cats.includes(v)) cats((l) => [...l, v]); setCat('') }}><input id="newcat" aria-label="New category" placeholder="New category" maxLength={24} value={cat} onChange={(e) => setCat(e.target.value)} /><button className="btn grey">Add</button></form></section>
+      <section className="card"><h2>Money</h2><Field label="Bank for transfers" id="s6" value={f.bank} onChange={set('bank')} /><Field label="Name on the account" id="s7" value={f.accountName} onChange={set('accountName')} /><Field label="Where customers send transfers" id="s8" inputMode="numeric" value={f.accountNo} onChange={set('accountNo')} hint="Shown at the till when a customer pays by transfer" /><div className="two"><Field label="VAT rate (%)" id="s9" inputMode="decimal" value={f.vatRate} onChange={set('vatRate')} /><Field label="Discount for saved customers (%)" id="s10" inputMode="decimal" value={f.memberPct} onChange={set('memberPct')} /></div><Field label="Daily sales target (₦)" id="s11" inputMode="numeric" value={f.target} onChange={set('target')} /><button className="btn full tall">Save settings</button></section></form>
+    <div className="cols"><section className="card"><h2>Categories</h2><div className="chips">{s.shop.cats.map((x) => <button key={x} className="chip" aria-label={`Remove ${x}`} onClick={() => cats({ dropCat: x })}>{x}<Icon d={I.x} s={16} /></button>)}</div><form className="join" onSubmit={(e) => { e.preventDefault(); const v = cat.trim(); if (v && v !== 'All' && !s.shop.cats.includes(v)) cats({ addCat: v }); setCat('') }}><input id="newcat" aria-label="New category" placeholder="New category" maxLength={24} value={cat} onChange={(e) => setCat(e.target.value)} /><button className="btn grey">Add</button></form></section>
       <section className="card"><h2>Second screen for customers</h2><p>Open this in another window on the same computer and turn it to face the customer.</p><a className="btn grey full" href="#display" target="_blank" rel="noopener">Open customer screen</a></section></div>
-    <section className="card dark"><h2>Everything is saved on this device only</h2><p>Paynote works with no internet because your shop book lives in this browser. Clearing browser data or losing the device loses the book, so download a backup every day and keep it somewhere else. Anyone with the file can read it.</p><div className="trio"><button className="btn yellow" onClick={() => download(`paynote-backup-${new Date().toLocaleDateString('en-CA')}.json`, JSON.stringify(s), 'application/json')}>Download backup</button><label className="btn grey">Restore a backup<input type="file" accept=".json,application/json" onChange={restore} /></label></div></section>
-    {file && <Sheet title="Replace this shop?" onClose={() => setFile(null)}><p>The backup is for <b>{file.shop.name}</b>, with {file.products.length} products and {file.sales.length} sales. It will replace everything on this device now. This cannot be undone.</p><button className="btn red full tall" onClick={async () => { await commit(() => file); location.reload() }}>Replace everything</button></Sheet>}
+    <Online {...{ s, say }} />
+    <section className="card"><h2>Backup file</h2><p className="pad">{meta ? 'Your shop is kept on the server. You can still download a copy.' : 'Download a copy every day and keep it somewhere else. Clearing browser data or losing the device loses the shop book.'} Anyone with the file can read it.</p><div className="trio"><button className="btn yellow" onClick={() => download(`paynote-backup-${new Date().toLocaleDateString('en-CA')}.json`, JSON.stringify(s), 'application/json')}>Download backup</button>{!meta && <label className="btn grey">Restore a backup<input type="file" accept=".json,application/json" onChange={restore} /></label>}</div></section>
+    {file && <Sheet title="Replace this shop?" onClose={() => setFile(null)}><p>The backup is for <b>{file.shop.name}</b>, with {file.products.length} products and {file.sales.length} sales. It will replace everything on this device now. This cannot be undone.</p><button className="btn red full tall" onClick={async () => { try { await replaceShop(file); location.reload() } catch (e) { say(e.message) } }}>Replace everything</button></Sheet>}
   </>
+}
+
+function Online({ s, say }) {
+  const { meta, waiting, online } = useStore()
+  const [server, setServer] = useState(null), [f, setF] = useState({ email: '', password: '', device: 'Main till' }), [busy, setBusy] = useState(false), [list, setList] = useState([]), [drop, setDrop] = useState(null), [wipe, setWipe] = useState(false), [pw, setPw] = useState('')
+  useEffect(() => { if (!meta) hasServer().then(setServer) }, [meta])
+  const devices = () => api('devices', null, getMeta().token).then((r) => setList(r.devices), () => {})
+  useEffect(() => { if (meta && !meta.removed) devices() }, [!!meta, online])
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
+  if (!meta) return <section className="card dark"><h2>{server ? 'Put this shop online' : 'Everything is saved on this device only'}</h2><p>{server ? 'Your shop is copied to the Paynote server. Then you can use several tills together and watch sales from your own phone.' : 'The online server is not connected yet, so this shop works alone on this device.'}</p>
+    {server && <form className="ondark" onSubmit={async (e) => { e.preventDefault(); setBusy(true); try { await goOnline({ ...f, email: f.email.trim() }); say('Your shop is online') } catch (err) { say(err.message) } setBusy(false) }}><Field label="Email" id="oe" type="email" autoComplete="email" value={f.email} onChange={set('email')} required /><Field label="Password, 10 characters or more" id="op" type="password" autoComplete="new-password" minLength={10} value={f.password} onChange={set('password')} required /><Field label="Name for this device" id="od" value={f.device} onChange={set('device')} required maxLength={60} /><button className="btn yellow full tall" disabled={busy}>{busy ? 'Uploading your shop…' : 'Create online account'}</button></form>}</section>
+  return <section className="card"><h2>Online account</h2>
+    <p className="kv"><span>{meta.email}<small>{meta.removed ? 'This device was removed from the shop. Sales stay on it but no longer sync.' : waiting ? `${waiting} change${waiting > 1 ? 's' : ''} waiting to be sent` : online === false ? 'No connection. Selling still works.' : 'Everything is up to date'}</small></span><b>Till {meta.till}</b></p>
+    {meta.removed && <button className="btn red full" onClick={async () => { if (!wipe) return setWipe(true); await forget(); location.hash = '' }}>{wipe ? (waiting ? `Tap again. ${waiting} unsent changes will be lost.` : 'Tap again to clear this device') : 'Clear this device and sign in again'}</button>}
+    {list.map((d) => <div className="rowline" key={d.id}><span><b>{d.name}{d.me && ', this device'}</b><small>Till {d.till}, last seen {when(d.seenAt)}</small></span>{!d.me && <button className="btn grey small" onClick={() => { setDrop(d); setPw('') }}>Remove</button>}</div>)}
+    <p className="pad">To add another till or your own phone, open Paynote there and choose “I already have a shop”.</p>
+    {drop && <Sheet title={`Remove ${drop.name}?`} onClose={() => setDrop(null)}><p>It stops syncing at once. Changes it has not sent yet are lost to the shop.</p><form onSubmit={async (e) => { e.preventDefault(); try { await api('devices/remove', { email: meta.email, password: pw, id: drop.id }, meta.token); say('Device removed'); setDrop(null); devices() } catch (err) { say(err.message) } }}><Field label="Your account password" id="dp" type="password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} required /><button className="btn red full tall">Remove device</button></form></Sheet>}</section>
 }

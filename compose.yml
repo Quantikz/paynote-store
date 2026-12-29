@@ -1,0 +1,30 @@
+name: paynote
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment: { POSTGRES_USER: paynote, POSTGRES_DB: paynote, POSTGRES_PASSWORD: "${DB_PASSWORD:?Set DB_PASSWORD in .env}" }
+    volumes: [data:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U paynote -d paynote"], interval: 5s, timeout: 3s, retries: 12 }
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on: { db: { condition: service_healthy } }
+    environment:
+      DATABASE_URL: "postgres://paynote:${DB_PASSWORD}@db:5432/paynote"
+      HOST: 0.0.0.0
+      # The reverse proxy reaches the app through Docker's private network
+      TRUST_PROXY: "127.0.0.1,172.16.0.0/12"
+    # Only this server can reach the port. The proxy in front of it handles HTTPS.
+    ports: ["127.0.0.1:${PORT:-8090}:8080"]
+    healthcheck: { test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/api/health"], interval: 30s, timeout: 5s, retries: 3 }
+  backup:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    depends_on: { db: { condition: service_healthy } }
+    environment: { PGHOST: db, PGUSER: paynote, PGDATABASE: paynote, PGPASSWORD: "${DB_PASSWORD}" }
+    volumes: ["./backups:/backups"]
+    # One full copy a day, kept for 14 days. A failed dump is deleted so it is never mistaken for a good one.
+    entrypoint: ["sh", "-c", "umask 077; while true; do f=/backups/paynote-$$(date +%F).dump; if pg_dump -Fc -f $$f.part; then mv $$f.part $$f; find /backups -name 'paynote-*.dump' -mtime +14 -delete; else rm -f $$f.part; echo 'BACKUP FAILED'; fi; sleep 86400; done"]
+volumes:
+  data:

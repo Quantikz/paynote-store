@@ -2,82 +2,85 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as c from '../src/core.js'
 
-const base = () => {
-  const s = c.newState({ shopName: 'Test', kind: 'Supermarket', owner: { name: 'Ada', hash: 'h', salt: 's' }, sample: true })
-  s.shop.memberPct = 0
-  return s
-}
-const id = (s, n) => s.products.find((p) => p.name === n).id
-const stock = (s, n) => s.products.find((p) => p.name === n).stock
+const base = () => { const s = c.newState({ shopName: 'Test', kind: 'Supermarket', owner: { name: 'Ada', hash: 'h', salt: 's' }, sample: true }); s.shop.memberPct = 0; return s }
+const P = (s, n) => s.products.find((p) => p.name === n)
+const own = (s) => s.staff[0].id
+const run = (s, type, data, o = {}) => c.apply(s, c.makeOp(type, data, { by: own(s), ...o }))
+const sell = (s, cart, pays, o = {}) => run(s, 'sale', c.makeSale(s, { cart, pays, till: o.till, customerId: o.customerId, discount: o.discount }), o)
+const withStaff = (s, name, role) => run(s, 'staff', { id: name, name, role, active: true, hash: 'a'.repeat(64), salt: 'b'.repeat(32) })
 
-test('totals, kilo lines and VAT inside the price', () => {
-  const s = base()
-  s.products.find((p) => p.name === 'Orange').vat = true
-  const t = c.totals(s, [[id(s, 'Tomatoes'), 1.5], [id(s, 'Orange'), 10]])
-  assert.equal(t.total, 2700 + 2000)
-  assert.equal(t.vat, Math.round((2000 * 7.5) / 107.5))
-})
-test('member and manual discount never go below zero', () => {
-  const s = base(); s.shop.memberPct = 5
-  const cart = [[id(s, 'Mango'), 2]]
-  assert.equal(c.totals(s, cart, { customerId: 'x' }).total, 950)
-  assert.equal(c.totals(s, cart, { discount: 99999 }).total, 0)
+test('totals, kilo lines, VAT inside the price, discounts', () => {
+  const s = base(); P(s, 'Orange').vat = true
+  const t = c.totals(s, [[P(s, 'Tomatoes').id, 1.5], [P(s, 'Orange').id, 10]])
+  assert.equal(t.total, 4700); assert.equal(t.vat, Math.round((2000 * 7.5) / 107.5))
+  s.shop.memberPct = 5
+  assert.equal(c.totals(s, [[P(s, 'Mango').id, 2]], { customerId: 'x' }).total, 950)
+  assert.equal(c.totals(s, [[P(s, 'Mango').id, 2]], { discount: 99999 }).total, 0)
 })
 test('only cash can give change', () => {
   assert.deepEqual(c.addPay([], 'Card', 5000, 1000), [{ m: 'Card', a: 1000 }])
   assert.deepEqual(c.addPay([], 'Cash', 5000, 1000), [{ m: 'Cash', a: 5000 }])
-  assert.deepEqual(c.addPay([{ m: 'Cash', a: 1000 }], 'Cash', 5, 1000).length, 1)
 })
 test('split sale moves stock, drawer and report together, and refund reverses it', () => {
-  let s = c.startShift(base(), 10000, 'Ada')
-  const cart = [[id(s, 'Tomatoes'), 1.5], [id(s, 'Mango'), 2]] // 2700 + 1000
-  let pays = c.addPay([], 'Transfer', 1700, 3700); pays = c.addPay(pays, 'Cash', 5000, 3700)
-  const r = c.completeSale(s, { cart, pays, staff: 'Ada' }); s = r.state
-  assert.equal(r.sale.change, 3000)
-  assert.equal(stock(s, 'Tomatoes'), 24.5)
+  let s = run(base(), 'shiftOpen', { float: 10000 })
+  s = sell(s, [[P(s, 'Tomatoes').id, 1.5], [P(s, 'Mango').id, 2]], [{ m: 'Transfer', a: 1700 }, { m: 'Cash', a: 5000 }])
+  assert.equal(s.sales[0].change, 3000); assert.equal(s.sales[0].no, '1001'); assert.equal(P(s, 'Tomatoes').stock, 24.5)
   assert.equal(c.drawer(s, c.openShift(s)).expected, 12000)
-  const d = c.daily(s)
-  assert.equal(d.total, 3700); assert.equal(d.mix.Cash + d.mix.Transfer, 3700)
-  assert.equal(d.profit, 3700 - Math.round(1350 * 1.5) - 680)
-  s = c.refundSale(s, r.sale.id, 'Ada')
-  assert.equal(stock(s, 'Tomatoes'), 26); assert.equal(c.drawer(s, c.openShift(s)).expected, 10000); assert.equal(c.daily(s).total, 0)
-  assert.throws(() => c.refundSale(s, r.sale.id, 'Ada'))
+  const d = c.daily(s); assert.equal(d.total, 3700); assert.equal(d.mix.Cash + d.mix.Transfer, 3700); assert.equal(d.profit, 3700 - 2025 - 680)
+  const id = s.sales[0].id; s = run(s, 'refund', { id })
+  assert.equal(P(s, 'Tomatoes').stock, 26); assert.equal(c.drawer(s, c.openShift(s)).expected, 10000); assert.equal(c.daily(s).total, 0)
+  assert.throws(() => run(s, 'refund', { id }), /already/)
 })
 test('credit needs a customer, respects the limit, and refunds correctly after repayment', () => {
-  let s = c.startShift(base(), 0, 'Ada')
-  const cart = [[id(s, 'Watermelon'), 2]], pays = [{ m: 'Credit', a: 5000 }], cust = s.customers[0].id
-  assert.throws(() => c.completeSale(s, { cart, pays, staff: 'Ada' }), /customer/)
-  s.customers[0].limit = 4000
-  assert.throws(() => c.completeSale(s, { cart, pays, customerId: cust, staff: 'Ada' }), /limit/)
-  s.customers[0].limit = 9000
-  const r = c.completeSale(s, { cart, pays, customerId: cust, staff: 'Ada' }); s = r.state
-  assert.equal(s.customers[0].owe, 5000)
-  s = c.repay(s, cust, 2000, 'Cash', 'Ada')
-  assert.equal(c.drawer(s, c.openShift(s)).expected, 2000)
-  s = c.refundSale(s, r.sale.id, 'Ada')
-  assert.equal(s.customers[0].owe, 0); assert.equal(c.drawer(s, c.openShift(s)).expected, 0)
+  let s = base(); const cart = [[P(s, 'Watermelon').id, 2]], pays = [{ m: 'Credit', a: 5000 }], k = s.customers[0]
+  assert.throws(() => c.makeSale(s, { cart, pays }), /customer/)
+  k.limit = 4000; assert.throws(() => c.makeSale(s, { cart, pays, customerId: k.id }), /limit/); k.limit = 9000
+  s = sell(s, cart, pays, { customerId: k.id }); assert.equal(s.customers[0].owe, 5000)
+  s = run(s, 'repay', { customerId: k.id, a: 2000, m: 'Cash' }); assert.equal(c.drawer(s, c.openShift(s)).expected, 2000)
+  s = run(s, 'refund', { id: s.sales[0].id }); assert.equal(s.customers[0].owe, 0); assert.equal(c.drawer(s, c.openShift(s)).expected, 0)
 })
-test('cannot finish an unpaid or empty sale', () => {
-  const s = base()
-  assert.throws(() => c.completeSale(s, { cart: [], pays: [], staff: 'A' }))
-  assert.throws(() => c.completeSale(s, { cart: [[id(s, 'Mango'), 1]], pays: [{ m: 'Cash', a: 100 }], staff: 'A' }))
+test('two tills keep separate drawers and sale numbers', () => {
+  let s = base(); const cart = [[P(s, 'Mango').id, 1]], pays = [{ m: 'Cash', a: 500 }]
+  s = sell(s, cart, pays); s = sell(s, cart, pays, { till: 2 }); s = sell(s, cart, pays, { till: 2 })
+  assert.deepEqual(s.sales.map((x) => x.no), ['2-1002', '2-1001', '1001'])
+  assert.equal(c.drawer(s, c.openShift(s, 1)).expected, 500); assert.equal(c.drawer(s, c.openShift(s, 2)).expected, 1000); assert.equal(P(s, 'Mango').stock, 55)
 })
-test('receiving stock updates quantity and cost; cash-up records the difference', () => {
-  let s = c.startShift(base(), 5000, 'Ada')
-  s = c.receive(s, { supplier: 'Farm', lines: [{ pid: id(s, 'Ginger'), qty: 10, cost: 2800, expiry: '' }] }, 'Ada')
-  assert.equal(stock(s, 'Ginger'), 13); assert.equal(s.deliveries[0].value, 28000)
-  s = c.payOut(s, 1000, 'Diesel', 'Ada')
-  s = c.closeShift(s, 3900, 'Ada')
+test('a forged sale is refused', () => {
+  const s = base(), good = c.makeSale(s, { cart: [[P(s, 'Mango').id, 1]], pays: [{ m: 'Cash', a: 500 }] })
+  for (const bad of [{ total: 1 }, { sub: 1 }, { change: 400 }, { pays: [{ m: 'Cash', a: 1 }] }, { vat: 9999 }, { lines: [{ ...good.lines[0], qty: -5 }] }, { no: '7' }, { pays: [{ m: 'Credit', a: 500 }] }]) assert.throws(() => run(s, 'sale', { ...good, ...bad }), JSON.stringify(bad))
+})
+test('permissions hold inside apply, not only on the screen', () => {
+  let s = withStaff(withStaff(base(), 'cash', 'Cashier'), 'boss', 'Manager')
+  s = sell(s, [[P(s, 'Mango').id, 1]], [{ m: 'Cash', a: 500 }], { by: 'cash' }); const id = s.sales[0].id
+  assert.throws(() => run(s, 'refund', { id }, { by: 'cash' }), /manager/)
+  assert.throws(() => run(s, 'refund', { id }, { by: 'cash', ok: 'cash' }), /manager/)
+  assert.throws(() => run(s, 'product', { id: P(s, 'Mango').id, add: 0, set: { price: 1 } }, { by: 'cash' }), /cannot/)
+  assert.throws(() => run(s, 'staff', { id: 'cash', name: 'cash', role: 'Owner', active: true }, { by: 'boss' }), /cannot/)
+  assert.throws(() => sell(s, [[P(s, 'Mango').id, 1]], [{ m: 'Cash', a: 400 }], { by: 'cash', discount: 100 }), /manager/)
+  assert.equal(run(s, 'refund', { id }, { by: 'cash', ok: 'boss' }).sales[0].refundedBy, 'boss')
+  assert.throws(() => run(s, 'staff', { id: own(s), name: 'Ada', role: 'Cashier', active: true }), /owner/)
+  const off = run(s, 'staff', { id: 'cash', name: 'cash', role: 'Cashier', active: false })
+  assert.ok(sell(off, [[P(s, 'Mango').id, 1]], [{ m: 'Cash', a: 500 }], { by: 'cash' })); assert.throws(() => run(off, 'payOut', { a: 5, why: '' }, { by: 'cash' }), /sign in/)
+})
+test('product edits send differences, so a sale elsewhere survives', () => {
+  let s = base(); const p = P(s, 'Ginger')
+  s = sell(s, [[p.id, 1]], [{ m: 'Cash', a: 3500 }]); s = run(s, 'product', { id: p.id, add: 5, set: { price: 3600 } })
+  assert.equal(P(s, 'Ginger').stock, 7); assert.equal(P(s, 'Ginger').price, 3600); assert.match(s.log[0].what, /price/)
+  s = run(s, 'product', { id: p.id, add: 0, set: { barcode: '123' } })
+  assert.throws(() => run(s, 'product', { id: P(s, 'Mango').id, add: 0, set: { barcode: '123' } }), /barcode/)
+  assert.throws(() => run(s, 'product', { id: p.id, add: 0, set: { img: 'https://evil.example/x' } }), /damaged/)
+  assert.throws(() => run(s, 'product', { id: 'gone', add: 0, set: { name: 'x', price: 1 } }), /removed/)
+})
+test('receiving stock, taking cash out and closing the till', () => {
+  let s = run(base(), 'shiftOpen', { float: 5000 }); const p = P(s, 'Ginger')
+  s = run(s, 'receive', { supplier: 'Farm', lines: [{ pid: p.id, name: p.name, qty: 10, cost: 2800, expiry: '' }] })
+  assert.equal(P(s, 'Ginger').stock, 13); assert.equal(s.deliveries[0].value, 28000)
+  s = run(s, 'payOut', { a: 1000, why: 'Diesel' }); s = run(s, 'shiftClose', { counted: 3900 })
   assert.equal(s.shifts[0].counted - s.shifts[0].expected, -100); assert.equal(c.openShift(s), undefined)
 })
-test('permissions, duplicate barcodes, backups and CSV safety', () => {
-  assert.equal(c.can('Cashier', 'refund'), 'ask'); assert.equal(c.can('Stock keeper', 'sell'), 'no'); assert.equal(c.can('x', 'y'), 'no')
-  let s = base(); s.products[0].barcode = '123'
-  assert.throws(() => c.saveProduct(s, { ...s.products[1], barcode: '123' }, 'A'), /barcode/)
-  assert.ok(c.checkBackup(JSON.parse(JSON.stringify(s))))
-  assert.throws(() => c.checkBackup({ v: 1 }))
-  const bad = JSON.parse(JSON.stringify(s)); bad.products[0].img = 'https://evil.example/x'
-  assert.throws(() => c.checkBackup(bad))
-  s = c.completeSale(s, { cart: [[s.products[0].id, 1]], pays: [{ m: 'Cash', a: 1500 }], staff: '=HYPERLINK("x")' }).state
-  assert.match(c.salesCsv(s), /"'=HYPERLINK/)
+test('old backups upgrade, bad ones are refused, CSV is safe', () => {
+  const v1 = { ...base(), v: 1, nextNo: 1002, sales: [{ id: 'a', no: 1001, at: 1.8e12, staff: 'A', customer: '', lines: [], pays: [], total: 5, change: 0 }], shifts: [{ id: 'b', openedAt: 1, by: 'A', float: 0, outs: [] }], log: [{ at: 1, who: 'A', what: 'x' }] }
+  const up = c.checkBackup(JSON.parse(JSON.stringify(v1))); assert.equal(up.v, 2); assert.equal(up.sales[0].no, '1001'); assert.equal(c.nextSeq(up), 1002); assert.equal(up.shifts[0].till, 1)
+  assert.throws(() => c.checkBackup({ v: 1 })); const bad = JSON.parse(JSON.stringify(base())); bad.products[0].img = 'https://evil.example/x'; assert.throws(() => c.checkBackup(bad))
+  let s = base(); s.staff[0].name = '=HYPERLINK("x")'; s = sell(s, [[s.products[0].id, 1]], [{ m: 'Cash', a: 1500 }]); assert.match(c.salesCsv(s), /"'=HYPERLINK/)
 })

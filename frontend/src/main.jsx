@@ -3,7 +3,7 @@ import './styles.css'
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import * as c from './core.js'
-import { commit, hashPin, load, newSalt, useReady, useShop } from './store.js'
+import { hashPin, hasServer, joinShop, listenForProblems, load, newSalt, startShop, useStore } from './store.js'
 import { Field, Liquid, PinPad, Sheet, Tabs } from './ui.jsx'
 import { Till } from './Till.jsx'
 import { Display } from './Display.jsx'
@@ -13,13 +13,15 @@ const PAGES = [['today', 'Today', O.Today], ['sales', 'Sales', O.Sales, 'sell'],
 const useHash = () => { const [h, set] = useState(location.hash.slice(1)); useEffect(() => { const f = () => set(location.hash.slice(1)); addEventListener('hashchange', f); return () => removeEventListener('hashchange', f) }, []); return h }
 
 function Setup({ say }) {
+  const [server, setServer] = useState(false), [join, setJoin] = useState(false)
+  useEffect(() => { hasServer().then(setServer) }, [])
   const [step, setStep] = useState(0), [f, setF] = useState({ shopName: '', kind: 'Supermarket', name: '', pin: '', pin2: '' })
   const set = (k) => (e) => setF({ ...f, [k]: k.startsWith('pin') ? e.target.value.replace(/\D/g, '') : e.target.value })
   async function finish(sample) {
     const salt = newSalt()
     const owner = { name: f.name.trim(), salt, hash: await hashPin(f.pin, salt) }
     navigator.storage?.persist?.()
-    try { await commit((x) => x ?? c.newState({ shopName: f.shopName.trim(), kind: f.kind, owner, sample })) } catch (e) { say(e.message) }
+    try { await startShop(c.newState({ shopName: f.shopName.trim(), kind: f.kind, owner, sample })) } catch (e) { say(e.message) }
   }
   const next = (e) => {
     e.preventDefault()
@@ -27,12 +29,22 @@ function Setup({ say }) {
     if (step === 1 && f.pin !== f.pin2) return say('The two PINs are different')
     setStep(step + 1)
   }
+  if (join) return <Join say={say} back={() => setJoin(false)} />
   return <div className="setup"><Liquid level={0.3 + step * 0.22} h={60} /><form onSubmit={next}>
     <p className="brand">Paynote</p>
-    {step === 0 && <><h1>The till for your shop</h1><p>Sell, track stock, give receipts and cash up. It works with no internet.</p><Field label="Shop name" id="u1" value={f.shopName} onChange={set('shopName')} required maxLength={60} /><div className="kinds" role="group" aria-label="Kind of shop">{Object.keys(c.KINDS).map((k) => <button type="button" key={k} aria-pressed={f.kind === k} onClick={() => setF({ ...f, kind: k })}>{k}</button>)}</div><button className="btn full tall">Continue</button></>}
+    {step === 0 && <><h1>The till for your shop</h1><p>Sell, track stock, give receipts and cash up. It works with no internet.</p><Field label="Shop name" id="u1" value={f.shopName} onChange={set('shopName')} required maxLength={60} /><div className="kinds" role="group" aria-label="Kind of shop">{Object.keys(c.KINDS).map((k) => <button type="button" key={k} aria-pressed={f.kind === k} onClick={() => setF({ ...f, kind: k })}>{k}</button>)}</div><button className="btn full tall">Continue</button>{server && <button type="button" className="btn white full" onClick={() => setJoin(true)}>I already have a shop</button>}</>}
     {step === 1 && <><h1>Who owns {f.shopName}?</h1><p>You will use this PIN to open the till. There is no way to recover it, so write it down.</p><Field label="Your name" id="u2" value={f.name} onChange={set('name')} required maxLength={40} /><div className="two"><Field label="PIN, 4 digits" id="u3" type="password" inputMode="numeric" maxLength={4} autoComplete="off" value={f.pin} onChange={set('pin')} /><Field label="PIN again" id="u4" type="password" inputMode="numeric" maxLength={4} autoComplete="off" value={f.pin2} onChange={set('pin2')} /></div><button className="btn full tall">Continue</button></>}
     {step === 2 && <><h1>What is on your shelves?</h1><p>Sample fruit and vegetables let you try everything first. You can remove them later.</p><button type="button" className="btn full tall" onClick={() => finish(true)}>Try it with samples</button><button type="button" className="btn white full tall" onClick={() => finish(false)}>Start with an empty shop</button></>}
   </form></div>
+}
+
+function Join({ say, back }) {
+  const [f, setF] = useState({ email: '', password: '', device: 'My phone' }), [shops, setShops] = useState(null), [busy, setBusy] = useState(false)
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
+  const go = async (shopId) => { setBusy(true); try { setShops(await joinShop({ ...f, email: f.email.trim(), shopId })); navigator.storage?.persist?.() } catch (e) { say(e.message) } setBusy(false) }
+  return <div className="setup"><Liquid level={busy ? 0.8 : 0.34} h={60} /><form onSubmit={(e) => { e.preventDefault(); go() }}><p className="brand">Paynote</p>
+    {shops ? <><h1>Which shop?</h1>{shops.map((x) => <button type="button" key={x.id} className="btn full tall" disabled={busy} onClick={() => go(x.id)}>{x.name}</button>)}</> : <><h1>Open your shop here</h1><p>Sign in with the owner’s account. After that, staff use their own PINs.</p><Field label="Email" id="je" type="email" autoComplete="email" value={f.email} onChange={set('email')} required /><Field label="Password" id="jp" type="password" autoComplete="current-password" value={f.password} onChange={set('password')} required /><Field label="Name for this device" id="jd" value={f.device} onChange={set('device')} required maxLength={60} /><button className="btn full tall" disabled={busy}>{busy ? 'Bringing in your shop…' : 'Open shop'}</button></>}
+    <button type="button" className="btn white full" onClick={back}>Back</button></form></div>
 }
 
 function Lock({ s, onIn }) {
@@ -44,10 +56,11 @@ function Lock({ s, onIn }) {
 }
 
 function App() {
-  const s = useShop(), ready = useReady(), hash = useHash()
+  const { shop: s, ready, meta, waiting, online } = useStore(), hash = useHash()
   const [meId, setMe] = useState(null), [ask, setAsk] = useState(null), [msg, setMsg] = useState(''), [bad, setBad] = useState('')
   const toast = useRef(null), timer = useRef(0)
   useEffect(() => { load().catch(() => setBad('Paynote could not open its storage. Private browsing blocks it, so open paynote.site in a normal window.')) }, [])
+  useEffect(() => { listenForProblems((l) => say(l.length > 1 ? `${l.length} changes were refused. ${l[0]}` : `The server refused a change. ${l[0]}`)) }, [])
   const say = (t) => {
     setMsg(t); clearTimeout(timer.current)
     const n = toast.current
@@ -76,6 +89,7 @@ function App() {
     const props = { s, me, say, approve, go, lock: () => setMe(null) }
     view = Page ? <div className="office"><nav aria-label="Office"><b>Paynote</b><button className="open" onClick={() => go('')}>Till</button>{allowed.map(([k, t]) => <button key={k} aria-current={k === hash ? 'page' : undefined} ref={k === hash ? (n) => { const v = n?.parentNode; if (v && v.scrollWidth > v.clientWidth) v.scrollLeft = n.offsetLeft - v.clientWidth / 2 + n.offsetWidth / 2 } : null} onClick={() => go(k)}>{t}</button>)}<button onClick={() => setMe(null)}>Lock</button></nav><main><Page {...props} /></main></div> : <Till {...props} />
   }
-  return <>{view}{ask && <Sheet title="Manager PIN" onClose={() => setAsk(null)}><p>{ask.title}. A manager or owner types their PIN to allow it.</p><PinPad people={ask.people} onOk={(p) => { setAsk(null); ask.then(p) }} /></Sheet>}<div ref={toast} popover="manual" className="toast" role="status">{msg}</div></>
+  const net = meta && me && (meta.removed ? 'This device was removed from the shop' : online === false ? (waiting ? `Offline, ${waiting} to send` : 'Offline, selling still works') : '')
+  return <>{net && <p className="net" role="status">{net}</p>}{view}{ask && <Sheet title="Manager PIN" onClose={() => setAsk(null)}><p>{ask.title}. A manager or owner types their PIN to allow it.</p><PinPad people={ask.people} onOk={(p) => { setAsk(null); ask.then(p) }} /></Sheet>}<div ref={toast} popover="manual" className="toast" role="status">{msg}</div></>
 }
 createRoot(document.getElementById('root')).render(<App />)
