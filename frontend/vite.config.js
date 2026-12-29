@@ -1,0 +1,24 @@
+import { defineConfig } from 'vite'
+import react from '@vitejs/plugin-react'
+import { VitePWA } from 'vite-plugin-pwa'
+
+export default defineConfig({
+  plugins: [
+    react(),
+    VitePWA({
+      registerType: 'autoUpdate',
+      // Plain registration: a new version is picked up on the next open and never reloads the page during a sale.
+      injectRegister: 'script-defer',
+      workbox: { globPatterns: ['**/*.{js,css,html,png,webp,woff2}'], cleanupOutdatedCaches: true },
+      manifest: {
+        name: 'Paynote', short_name: 'Paynote', id: '/?pwa=true', start_url: '/', scope: '/', display: 'standalone',
+        description: 'Point of sale for supermarkets and shops', theme_color: '#eef1ef', background_color: '#eef1ef',
+        icons: [
+          { src: '/icon-192.png', sizes: '192x192', type: 'image/png' },
+          { src: '/icon-512.png', sizes: '512x512', type: 'image/png' },
+          { src: '/icon-512-mask.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+        ],
+      },
+    }),
+  ],
+})
