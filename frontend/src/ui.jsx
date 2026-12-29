@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { hashPin } from './store.js'
 
 export const Icon = ({ d, s = 22 }) => (
@@ -7,6 +7,14 @@ export const Icon = ({ d, s = 22 }) => (
 export const I = {
   scan: 'M4 7V5a1 1 0 0 1 1-1h2M17 4h2a1 1 0 0 1 1 1v2M20 17v2a1 1 0 0 1-1 1h-2M7 20H5a1 1 0 0 1-1-1v-2M8 8v8M12 8v8M16 8v8',
   x: 'M6 6l12 12M18 6L6 18', check: 'M5 12.5l4.500 4.500L19 7.500', lock: 'M6 11h12v9H6zM8.500 11V8a3.500 3.500 0 0 1 7 0v3',
+}
+
+// The Paynote cart. The same drawing is in public/icon.svg and the icon PNGs.
+export const Logo = () => {
+  const id = useId()
+  return <svg className="logo" aria-hidden="true" viewBox="0 0 100 100"><clipPath id={id}><path d="M29 24H88a7 7 0 0 1 6.800 8.700L89 55a9 9 0 0 1-8.700 7H36Z" /></clipPath>
+    <g clipPath={`url(#${id})`}><path fill="#ffc91f" d="M0 0H100V100H0Z" /><path fill="currentColor" d="M0 46Q14 54 28 46T56 46T84 46T112 46V100H0Z" /></g>
+    <path fill="none" stroke="currentColor" strokeWidth="8" strokeLinecap="round" strokeLinejoin="round" d="M7 12H14a6 6 0 0 1 5.900 4.900L28.500 65a9 9 0 0 0 8.900 7.500H82" /><circle cx="42" cy="88" r="7.500" fill="currentColor" /><circle cx="74" cy="88" r="7.500" fill="currentColor" /></svg>
 }
 
 // Liquid that sits at a level from 0 (empty) to 1 (full).

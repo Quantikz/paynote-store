@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as c from './core.js'
 import { act, recall, remember, useStore } from './store.js'
-import { Field, I, Icon, Keypad, Liquid, Photo, Scanner, Sheet, Stepper, Tabs } from './ui.jsx'
+import { Field, I, Icon, Keypad, Liquid, Photo, Scanner, Sheet, Stepper, Tabs, Logo } from './ui.jsx'
 import { Receipt } from './Receipt.jsx'
 
 const empty = { cart: [], customerId: null, discount: 0 }
@@ -86,7 +86,7 @@ export function Till({ s, me, say, approve, go, lock }) {
     <div className="till">
       <main>
         <header className="bar">
-          <h1>Paynote</h1>
+          <h1><Logo />Paynote</h1>
           <button className="pill" onClick={() => go('today')}>Office</button>
           <button className="pill who" onClick={lock}><b>{me.name[0].toUpperCase()}</b>{me.name.split(' ')[0]}<Icon d={I.lock} s={18} /></button>
           <button className="pill" onClick={() => setUi('held')}>Held<em>{s.held.length}</em></button>

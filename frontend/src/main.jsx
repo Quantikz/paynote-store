@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import * as c from './core.js'
 import { api, getMeta, hashPin, hasServer, joinShop, listenForProblems, load, newSalt, sendReset, startShop, sync, useStore } from './store.js'
-import { Field, Liquid, PinPad, Sheet, Tabs } from './ui.jsx'
+import { Field, Liquid, PinPad, Sheet, Tabs, Logo } from './ui.jsx'
 import { Till } from './Till.jsx'
 import { Display } from './Display.jsx'
 import { Shop } from './Shop.jsx'
@@ -33,7 +33,7 @@ function Setup({ say }) {
   if (join === 'forgot') return <Forgot back={() => setJoin(true)} />
   if (join) return <Join forgot={() => setJoin('forgot')} say={say} back={() => setJoin(false)} />
   return <div className="setup"><Liquid level={0.3 + step * 0.22} h={60} /><form onSubmit={next}>
-    <p className="brand">Paynote</p>
+    <p className="brand"><Logo />Paynote</p>
     {step === 0 && <><h1>The till for your shop</h1><p>Sell, track stock, give receipts and cash up. It works with no internet.</p><Field label="Shop name" id="u1" value={f.shopName} onChange={set('shopName')} required maxLength={60} /><div className="kinds" role="group" aria-label="Kind of shop">{Object.keys(c.KINDS).map((k) => <button type="button" key={k} aria-pressed={f.kind === k} onClick={() => setF({ ...f, kind: k })}>{k}</button>)}</div><button className="btn full tall">Continue</button>{server && <button type="button" className="btn white full" onClick={() => setJoin(true)}>I already have a shop</button>}</>}
     {step === 1 && <><h1>Who owns {f.shopName}?</h1><p>You will use this PIN to open the till. Write it down. You can only replace a lost PIN after you put the shop online.</p><Field label="Your name" id="u2" value={f.name} onChange={set('name')} required maxLength={40} /><div className="two"><Field label="PIN, 4 digits" id="u3" type="password" inputMode="numeric" maxLength={4} autoComplete="off" value={f.pin} onChange={set('pin')} /><Field label="PIN again" id="u4" type="password" inputMode="numeric" maxLength={4} autoComplete="off" value={f.pin2} onChange={set('pin2')} /></div><button className="btn full tall">Continue</button></>}
     {step === 2 && <><h1>What is on your shelves?</h1><p>Sample fruit and vegetables let you try everything first. You can remove them later.</p><button type="button" className="btn full tall" onClick={() => finish(true)}>Try it with samples</button><button type="button" className="btn white full tall" onClick={() => finish(false)}>Start with an empty shop</button></>}
@@ -43,7 +43,7 @@ function Setup({ say }) {
 function Forgot({ back }) {
   const [email, setEmail] = useState(''), [sent, setSent] = useState(false), [busy, setBusy] = useState(false), [err, setErr] = useState('')
   const go = async (e) => { e.preventDefault(); setBusy(true); setErr(''); try { await sendReset(email); setSent(true) } catch (x) { setErr(x.message) } setBusy(false) }
-  return <div className="setup"><Liquid level={sent ? 0.6 : 0.34} h={60} /><form onSubmit={go}><p className="brand">Paynote</p>
+  return <div className="setup"><Liquid level={sent ? 0.6 : 0.34} h={60} /><form onSubmit={go}><p className="brand"><Logo />Paynote</p>
     {sent ? <><h1>Check your email</h1><p>If <b>{email.trim()}</b> is a confirmed Paynote account, a link is on its way. It works once, for 30 minutes. Look in spam too.</p><p>Never confirmed your email? Contact Paynote and we will help you.</p><button type="button" className="btn full tall" onClick={() => setSent(false)}>Try another email</button></>
       : <><h1>Forgot your password?</h1><p>We email you a link to choose a new one.</p><Field label="Email of your account" id="fe" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required />{err && <p className="warn" role="alert">{err}</p>}<button className="btn full tall" disabled={busy}>{busy ? 'Sending…' : 'Email me a link'}</button></>}
     <button type="button" className="btn white full" onClick={back}>Back</button></form></div>
@@ -54,7 +54,7 @@ function Reset({ token }) {
   const [next, setNext] = useState(''), [done, setDone] = useState(''), [err, setErr] = useState(''), [busy, setBusy] = useState(false)
   useEffect(() => { history.replaceState(null, '', '/') }, [])
   const go = async (e) => { e.preventDefault(); setBusy(true); setErr(''); try { setDone((await api('password/reset', { token, next })).email) } catch (x) { setErr(x.message) } setBusy(false) }
-  return <div className="setup"><Liquid level={done ? 0.75 : 0.34} h={60} /><form onSubmit={go}><p className="brand">Paynote</p>
+  return <div className="setup"><Liquid level={done ? 0.75 : 0.34} h={60} /><form onSubmit={go}><p className="brand"><Logo />Paynote</p>
     {done ? <><h1>Password changed</h1><p>Your tills keep working. Use the new password for <b>{done}</b> when you add a device.</p><button type="button" className="btn full tall" onClick={() => location.reload()}>Open Paynote</button></>
       : <><h1>Choose a new password</h1><Field label="New password, 10 characters or more" id="fn" type="password" autoComplete="new-password" minLength={10} value={next} onChange={(e) => setNext(e.target.value)} required />{err && <p className="warn" role="alert">{err}</p>}<button className="btn full tall" disabled={busy}>Save new password</button>{err && <button type="button" className="btn white full" onClick={() => location.reload()}>Open Paynote</button>}</>}</form></div>
 }
@@ -63,7 +63,7 @@ function Join({ say, back, forgot }) {
   const [f, setF] = useState({ email: '', password: '', device: 'My phone' }), [shops, setShops] = useState(null), [busy, setBusy] = useState(false)
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
   const go = async (shopId) => { setBusy(true); try { setShops(await joinShop({ ...f, email: f.email.trim(), shopId })); navigator.storage?.persist?.() } catch (e) { say(e.message) } setBusy(false) }
-  return <div className="setup"><Liquid level={busy ? 0.8 : 0.34} h={60} /><form onSubmit={(e) => { e.preventDefault(); go() }}><p className="brand">Paynote</p>
+  return <div className="setup"><Liquid level={busy ? 0.8 : 0.34} h={60} /><form onSubmit={(e) => { e.preventDefault(); go() }}><p className="brand"><Logo />Paynote</p>
     {shops ? <><h1>Which shop?</h1>{shops.map((x) => <button type="button" key={x.id} className="btn full tall" disabled={busy} onClick={() => go(x.id)}>{x.name}</button>)}</> : <><h1>Open your shop here</h1><p>Sign in with the owner’s account. After that, staff use their own PINs.</p><Field label="Email" id="je" type="email" autoComplete="email" value={f.email} onChange={set('email')} required /><Field label="Password" id="jp" type="password" autoComplete="current-password" value={f.password} onChange={set('password')} required /><Field label="Name for this device" id="jd" value={f.device} onChange={set('device')} required maxLength={60} /><button className="btn full tall" disabled={busy}>{busy ? 'Bringing in your shop…' : 'Open shop'}</button><button type="button" className="plain" onClick={forgot}>Forgot password?</button></>}
     <button type="button" className="btn white full" onClick={back}>Back</button></form></div>
 }
@@ -131,7 +131,7 @@ function App() {
     const page = allowed.find((p) => p[0] === hash)
     const Page = page?.[2]
     const props = { s, me, say, approve, go, lock: () => setMe(null) }
-    view = Page ? <div className="office"><nav aria-label="Office"><b>Paynote</b><button className="open" onClick={() => go('')}>Till</button>{allowed.map(([k, t]) => <button key={k} aria-current={k === hash ? 'page' : undefined} ref={k === hash ? (n) => { const v = n?.parentNode; if (v && v.scrollWidth > v.clientWidth) v.scrollLeft = n.offsetLeft - v.clientWidth / 2 + n.offsetWidth / 2 } : null} onClick={() => go(k)}>{t}</button>)}<button onClick={() => setMe(null)}>Lock</button></nav><main><Page {...props} /></main></div> : <Till {...props} />
+    view = Page ? <div className="office"><nav aria-label="Office"><b><Logo />Paynote</b><button className="open" onClick={() => go('')}>Till</button>{allowed.map(([k, t]) => <button key={k} aria-current={k === hash ? 'page' : undefined} ref={k === hash ? (n) => { const v = n?.parentNode; if (v && v.scrollWidth > v.clientWidth) v.scrollLeft = n.offsetLeft - v.clientWidth / 2 + n.offsetWidth / 2 } : null} onClick={() => go(k)}>{t}</button>)}<button onClick={() => setMe(null)}>Lock</button></nav><main><Page {...props} /></main></div> : <Till {...props} />
   }
   const net = meta && me && (meta.removed ? 'This device was removed from the shop' : online === false ? (waiting ? `Offline, ${waiting} to send` : 'Offline, selling still works') : '')
   return <>{net && <p className="net" role="status">{net}</p>}{view}{ask && <Sheet title="Manager PIN" onClose={() => setAsk(null)}><p>{ask.title}. A manager or owner types their PIN to allow it.</p><PinPad people={ask.people} onOk={(p) => { setAsk(null); ask.then(p) }} /></Sheet>}<div ref={toast} popover="manual" className="toast" role="status">{msg}</div></>
