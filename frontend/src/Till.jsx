@@ -29,17 +29,21 @@ export function Till({ s, me, say, approve, go, lock }) {
     remember('display', { shop: s.shop.name, lines: t.lines.map((l) => ({ ...l, img: s.products.find((p) => p.id === l.pid)?.img, tint: s.products.find((p) => p.id === l.pid)?.tint })), total: t.total, disc: t.disc })
   }, [sale, s])
 
-  const bump = (p, d) => setSale((x) => {
-    const i = x.cart.findIndex((l) => l[0] === p.id)
-    const next = x.cart.map((l) => [...l])
-    if (i < 0) { if (d > 0) next.unshift([p.id, 1]) } else {
-      next[i][1] = Math.round((next[i][1] + d * c.step(p)) * 1000) / 1000
-      if (next[i][1] <= 0) next.splice(i, 1)
-    }
-    return { ...x, cart: next }
-  })
+  // The basket never holds more than the shop has. Returns false, and says why, when nothing more can be added.
+  const setQty = (p, want) => {
+    const most = c.canSell(p)
+    setSale((x) => {
+      const now = x.cart.find((l) => l[0] === p.id)?.[1] ?? 0, v = Math.min(most, Math.round(want(now) * 1000) / 1000)
+      if (v <= 0) return { ...x, cart: x.cart.filter((l) => l[0] !== p.id) }
+      return { ...x, cart: now ? x.cart.map((l) => (l[0] === p.id ? [p.id, v] : l)) : [[p.id, v], ...x.cart] }
+    })
+    const had = cart.find((l) => l[0] === p.id)?.[1] ?? 0, asked = want(had)
+    if (asked > most) say(c.tooMany(p))
+    return asked <= most || most > had
+  }
+  const bump = (p, d) => setQty(p, (n) => (n ? n + d * c.step(p) : Math.max(0, d)))
   const add = (p, e) => {
-    bump(p, 1)
+    if (!bump(p, 1)) return
     const from = e?.currentTarget?.getBoundingClientRect(), to = side.current?.getBoundingClientRect()
     if (!from || !p.img || !to?.width || matchMedia('(prefers-reduced-motion: reduce)').matches) return
     const f = { k: Math.random(), img: p.img, x: from.left + from.width / 2 - 55, y: from.top + 10 }
@@ -57,7 +61,7 @@ export function Till({ s, me, say, approve, go, lock }) {
     const k = /^PAYNOTE:([A-Z0-9]{4})$/.exec(v.trim())?.[1]
     if (k) { const o = orders.find((x) => x.code === k); if (o) bring(o); else say(`No open order has the code ${k}`); return !!o }
     const p = s.products.find((x) => x.barcode && x.barcode === v.trim())
-    if (p) { bump(p, 1); say(`${p.name} added`) } else say('No product has that barcode yet')
+    if (p) { if (bump(p, 1)) say(`${p.name} added`) } else say('No product has that barcode yet')
     return !!p
   }
   const found = useMemo(() => {
@@ -69,7 +73,7 @@ export function Till({ s, me, say, approve, go, lock }) {
     const typed = orders.find((o) => o.code === q.trim().toUpperCase())
     if (/^\d{6,}$|^PAYNOTE:/.test(q.trim())) code(q)
     else if (typed) bring(typed)
-    else if (found[0]) { bump(found[0], 1); say(`${found[0].name} added`) }
+    else if (found[0] && bump(found[0], 1)) say(`${found[0].name} added`)
     setQ('')
   }
   async function hold() {
@@ -77,7 +81,7 @@ export function Till({ s, me, say, approve, go, lock }) {
     setSale(empty); setBasket(false); say('Sale held')
   }
   const basketView = (
-    <Basket {...{ till, s, sale, setSale, cart, t, customer, bump, setUi, hold }} onPay={() => setUi('pay')} />
+    <Basket {...{ till, s, sale, setSale, cart, t, customer, bump, setQty, setUi, hold }} onPay={() => setUi('pay')} />
   )
   const allowed = c.can(me.role, 'sell') === 'yes'
   if (!allowed) return <main className="page"><h1>Till</h1><p>{me.role}s cannot sell. Ask the owner to change your role.</p><button className="btn" onClick={() => go('stock')}>Open stock</button></main>
@@ -102,7 +106,7 @@ export function Till({ s, me, say, approve, go, lock }) {
           {found.map((p) => {
             const n = cart.find((l) => l[0] === p.id)?.[1]
             return (
-              <button key={p.id} className="tile" onClick={(e) => add(p, e)}>
+              <button key={p.id} className={'tile' + (c.canSell(p) ? '' : ' none')} onClick={(e) => add(p, e)}>
                 <span className="fill" style={{ color: p.tint }}><Liquid level={p.stock / p.full} color={p.tint} h={12} moving={false} /></span>
                 {p.img ? <img src={p.img} alt="" /> : <b className="letter">{p.name[0].toUpperCase()}</b>}
                 <span className="t"><span>{p.name}</span><strong>{c.naira(p.price)}</strong> {p.unit === 'each' ? '' : `per ${p.unit}`}</span>
@@ -142,8 +146,8 @@ export function Till({ s, me, say, approve, go, lock }) {
   )
 }
 
-function Basket({ till, sale, setSale, cart, t, customer, bump, setUi, hold, onPay, s }) {
-  const none = !cart.length, order = s.orders.find((o) => o.id === sale.orderId)
+function Basket({ till, sale, setSale, cart, t, customer, bump, setQty, setUi, hold, onPay, s }) {
+  const none = !cart.length, over = cart.some(([id, n]) => n > c.canSell(s.products.find((x) => x.id === id))), order = s.orders.find((o) => o.id === sale.orderId)
   return (
     <div className="basket">
       <header><div><h2>Sale {c.saleNo(till, c.nextSeq(s, till))}</h2><small>{none ? 'Empty basket' : order ? `Order ${order.code} for ${order.name}${order.total !== t.sub ? `, was ${c.naira(order.total)}` : ''}` : `${cart.length} product${cart.length > 1 ? 's' : ''}`}</small></div>
@@ -152,14 +156,14 @@ function Basket({ till, sale, setSale, cart, t, customer, bump, setUi, hold, onP
         {none && <div className="blank"><h2>Ready for the next customer</h2><p>Scan an item or tap a product.</p></div>}
         {cart.map(([id, n]) => {
           const p = s.products.find((x) => x.id === id)
-          return <div className="line" key={id}><Photo p={p} /><span className="g"><b>{p.name}</b><small>{c.naira(c.lineTotal(p.price, n))}{n > p.stock ? ', more than you have in stock' : ''}</small></span><Stepper name={p.name} value={p.unit === 'kg' ? <input className="qty" aria-label={`Kilos of ${p.name}`} inputMode="decimal" defaultValue={n} key={n} onBlur={(e) => { const v = c.qtyOf(e.target.value); setSale((x) => ({ ...x, cart: v ? x.cart.map((l) => (l[0] === id ? [id, v] : l)) : x.cart.filter((l) => l[0] !== id) })) }} onKeyDown={(e) => e.key === 'Enter' && e.target.blur()} /> : n} onDec={() => bump(p, -1)} onInc={() => bump(p, 1)} /></div>
+          return <div className="line" key={id}><Photo p={p} /><span className="g"><b>{p.name}</b><small>{c.naira(c.lineTotal(p.price, n))}</small>{n > c.canSell(p) && <small className="warn" role="alert">{c.tooMany(p)}</small>}</span><Stepper name={p.name} value={p.unit === 'kg' ? <input className="qty" aria-label={`Kilos of ${p.name}`} inputMode="decimal" defaultValue={n} key={n} onBlur={(e) => { const v = c.qtyOf(e.target.value); if (v !== n) setQty(p, () => v); e.target.value = Math.min(v, c.canSell(p)) || n }} onKeyDown={(e) => e.key === 'Enter' && e.target.blur()} /> : n} onDec={() => bump(p, -1)} onInc={() => bump(p, 1)} /></div>
         })}
       </div>
       <footer>
         {t.disc > 0 && <><p><span>Subtotal</span><b>{c.naira(t.sub)}</b></p><p><span>Discount</span><b>{c.naira(-t.disc)}</b></p></>}
         {t.vat > 0 && <p className="soft"><span>VAT included</span><span>{c.naira(t.vat)}</span></p>}
         <div className="trio"><button className="btn grey" disabled={none} onClick={hold}>Hold</button><button className="btn grey" disabled={none} onClick={() => (sale.discount ? setSale((x) => ({ ...x, discount: 0, boss: null })) : setUi('discount'))}>{sale.discount ? 'No discount' : 'Discount'}</button><button className="btn grey" disabled={none} onClick={() => setSale(empty)}>Clear</button></div>
-        <button className="paybtn" disabled={none} onClick={onPay}><span>Take payment</span><strong>{c.naira(t.total)}</strong></button>
+        <button className="paybtn" disabled={none || over} onClick={onPay}><span>{over ? 'Not enough stock' : 'Take payment'}</span><strong>{c.naira(t.total)}</strong></button>
       </footer>
     </div>
   )

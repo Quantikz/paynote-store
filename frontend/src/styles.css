@@ -101,3 +101,4 @@ small{display:block;font-size:14px;color:var(--soft);font-weight:500}em{font-sty
 
 .gate{max-width:620px;margin:auto;padding:14px 14px 60px;display:flex;flex-direction:column;gap:14px}.gate h1{line-height:1.1}.gate .tank{background:#fff}.gate .card h1{font-size:30px;margin-bottom:10px}.gate .card .btn{margin-top:18px}.gate>h1{font-size:34px;letter-spacing:-.05em;margin-top:10px}.btn.line{box-shadow:inset 0 0 0 2px var(--ink)}.between{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
 @media(max-width:700px){.admin .hero .card:last-child:nth-child(odd){grid-column:1/-1}}
+.tile.none img,.tile.none .letter,.tile.none .t{opacity:.45}.line small.warn{display:block;font-weight:700}

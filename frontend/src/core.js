@@ -99,6 +99,8 @@ const creditOf = (sale) => sale.pays.filter((p) => p.m === 'Credit').reduce((a, 
 export function makeSale(s, { cart, pays, customerId = null, discount = 0, till = 1, orderId = null }) {
   const t = totals(s, cart, { customerId, discount })
   if (!t.lines.length) fail('The basket is empty')
+  // Checked here, on the till, and not again by the server: two tills that sold the last one while offline both really sold it.
+  for (const [id, n] of cart) { const p = s.products.find((x) => x.id === id); if (p && n > canSell(p)) fail(tooMany(p)) }
   if (paidSum(pays) < t.total) fail('The sale is not fully paid')
   const credit = creditOf({ pays })
   const cust = s.customers.find((c) => c.id === customerId)
@@ -316,6 +318,9 @@ export function drawer(s, shift) {
   return { float: shift.float, sales, repaid, refunds, outs, expected: shift.float + sales + repaid - refunds - outs }
 }
 
+// How much of a product can still be sold, and what to say when someone wants more.
+export const canSell = (p) => Math.max(0, p.unit === 'kg' ? p.stock : Math.floor(p.stock))
+export const tooMany = (p) => { const n = canSell(p); return n ? `Only ${n}${p.unit === 'kg' ? ' kg' : ''} of ${p.name} left` : `${p.name} is finished` }
 export const isLow = (p) => p.stock <= p.low
 export const expiresSoon = (p, now = Date.now()) => {
   if (!p.expiry) return false
@@ -444,6 +449,7 @@ export function priceOrder(products, lines) {
     const qty = p.unit === 'kg' ? Math.round(l.qty * 100) / 100 : l.qty
     if (!(qty > 0 && qty <= 1000) || (p.unit !== 'kg' && !Number.isInteger(qty))) fail(`Check the amount for ${p.name}`)
     if (p.stock <= 0) fail(`${p.name} has just sold out`)
+    if (qty > canSell(p)) fail(`The shop does not have that much ${p.name}. Choose less.`)
     out.push({ pid: p.id, name: p.name, unit: p.unit, qty, price: p.price, sum: lineTotal(p.price, qty) })
   }
   return { lines: out, total: out.reduce((a, l) => a + l.sum, 0) }

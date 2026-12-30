@@ -95,3 +95,11 @@ test('a subscription warns, waits a few days, then stops the till', () => {
   assert.deepEqual([90, 96, 100, 102.9, 103].map((d) => c.planState(p, d * D)), ['ok', 'soon', 'late', 'late', 'off'])
   assert.equal(c.planState({ ...p, renew: true }, 99 * D), 'ok'); assert.equal(c.planState(null), 'ok'); assert.equal(c.planState(undefined), 'ok')
 })
+
+test('nothing can be sold that the shop does not have', () => {
+  const s = base(), g = P(s, 'Ginger'), m = P(s, 'Mango'); g.stock = 1.5; m.stock = 3
+  const sell = (cart) => { const t = c.totals(s, cart, {}).total; return c.makeSale(s, { cart, pays: [{ m: 'Cash', a: t }] }) }
+  assert.throws(() => sell([[g.id, 2]]), /Only 1.5 kg of Ginger left/); assert.equal(sell([[g.id, 1.5]]).lines[0].qty, 1.5)
+  assert.throws(() => sell([[m.id, 4]]), /Only 3 of Mango left/); m.stock = -1; assert.throws(() => sell([[m.id, 1]]), /Mango is finished/); assert.equal(c.canSell(m), 0)
+  assert.throws(() => c.priceOrder(s.products, [{ pid: g.id, qty: 2 }]), /does not have that much Ginger/); assert.equal(c.priceOrder(s.products, [{ pid: g.id, qty: 1.5 }]).lines.length, 1)
+})
