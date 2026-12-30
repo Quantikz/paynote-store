@@ -1,4 +1,5 @@
 import { install, useInstall } from './install.js'
+import { applyUpdate, built, check, useUpdate } from './update.js'
 import { useEffect, useState } from 'react'
 import * as c from './core.js'
 import { act, api, forget, getMeta, goOnline, hashPin, hasServer, logOut, newSalt, replaceShop, sendReset, sync, useStore } from './store.js'
@@ -217,6 +218,7 @@ export function Settings({ s, me, say }) {
       <section className="card"><h2>Second screen for customers</h2><p>Open this in another window on the same computer and turn it to face the customer.</p><a className="btn grey full" href="#display" target="_blank" rel="noopener">Open customer screen</a></section></div>
     {meta && <Online {...{ s, say }} />}
     <InstallCard />
+    <VersionCard />
     <Link {...{ s, me, say }} />
     <section className="card"><h2>Backup file</h2><p className="pad">{meta ? 'Your shop is kept on the server. You can still download a copy.' : 'Download a copy every day and keep it somewhere else. Clearing browser data or losing the device loses the shop book.'} Anyone with the file can read it.</p><div className="trio"><button className="btn yellow" onClick={() => download(`paynote-backup-${new Date().toLocaleDateString('en-CA')}.json`, JSON.stringify(s), 'application/json')}>Download backup</button>{!meta && <label className="btn grey">Restore a backup<input type="file" accept=".json,application/json" onChange={restore} /></label>}</div></section>
     {file && <Sheet title="Replace this shop?" onClose={() => setFile(null)}><p>The backup is for <b>{file.shop.name}</b>, with {file.products.length} products and {file.sales.length} sales. It will replace everything on this device now. This cannot be undone.</p><button className="btn red full tall" onClick={async () => { try { await replaceShop(file); location.reload() } catch (e) { say(e.message) } }}>Replace everything</button></Sheet>}
@@ -226,6 +228,17 @@ export function Settings({ s, me, say }) {
 function InstallCard() {
   const { prompt, installed } = useInstall()
   return <section className="card"><h2>{installed ? 'Paynote is installed here' : 'Install Paynote on this device'}</h2><p className="pad">{installed ? 'Put it on another phone, tablet or computer from the install page.' : 'It opens from its own icon like any other app. It works on Android, iPhone, iPad and computers.'}</p><div className="trio">{prompt && !installed && <button className="btn yellow" onClick={install}>Install now</button>}<a className="btn grey" href="/install">{installed ? 'Open the install page' : 'Show me how'}</a></div></section>
+}
+
+function VersionCard() {
+  const newer = useUpdate(), [msg, setMsg] = useState(''), [busy, setBusy] = useState(false)
+  async function look() {
+    setBusy(true); setMsg('')
+    try { setMsg(await check(true) ? 'A new version is downloading. It will be ready in a moment.' : 'You have the newest version.') } catch { setMsg('Could not check. Connect to the internet and try again.') }
+    setBusy(false)
+  }
+  return <section className="card"><h2>{newer ? 'A new version is ready' : 'Paynote updates itself'}</h2><p className="pad">{newer ? 'Updating takes a few seconds. Your shop and any open sale stay as they are.' : 'New versions arrive over the internet, so nobody has to install it again.'} You have the version from {built.toLocaleString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' })}.</p>
+    {newer ? <button className="btn yellow" onClick={applyUpdate}>Update now</button> : <button className="btn grey" disabled={busy} onClick={look}>{busy ? 'Checking…' : 'Check for updates'}</button>}{msg && !newer && <p className="told" role="status">{msg}</p>}</section>
 }
 
 function Link({ s, me, say }) {

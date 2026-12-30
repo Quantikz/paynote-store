@@ -3,13 +3,14 @@ import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
 
 export default defineConfig({
+  define: { __BUILT__: JSON.stringify(new Date().toISOString()) },
   server: { proxy: { '/api': 'http://127.0.0.1:8080' } },
   plugins: [
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      // Plain registration: a new version is picked up on the next open and never reloads the page during a sale.
-      injectRegister: 'script-defer',
+      // src/update.js registers it, and decides when a page may move to a new version.
+      injectRegister: null,
       workbox: { skipWaiting: true, clientsClaim: true, globPatterns: ['**/*.{js,css,html,png,svg,webp,woff2}'], cleanupOutdatedCaches: true, navigateFallbackDenylist: [/^\/api\//, /^\/admin/] },
       manifest: {
         name: 'Paynote', short_name: 'Paynote', id: '/?pwa=true', start_url: '/', scope: '/', display: 'standalone',

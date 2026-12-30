@@ -11,6 +11,7 @@ import { Shop } from './Shop.jsx'
 import { Install } from './Install.jsx'
 import { apart, deviceName, useInstall } from './install.js'
 import * as O from './Office.jsx'
+import { applyUpdate, justUpdated, keepUpdated, useUpdate } from './update.js'
 
 const PAGES = [['today', 'Today', O.Today], ['sales', 'Sales', O.Sales, 'sell'], ['stock', 'Stock', O.Stock], ['deliveries', 'Deliveries', O.Deliveries, 'receive'], ['customers', 'Customers', O.Customers, 'customers'], ['cashup', 'Cash-up', O.CashUp, 'cashup'], ['staff', 'Staff', O.Staff, 'staff'], ['settings', 'Settings', O.Settings, 'staff']]
 const useHash = () => { const [h, set] = useState(location.hash.slice(1)); useEffect(() => { const f = () => set(location.hash.slice(1)); addEventListener('hashchange', f); return () => removeEventListener('hashchange', f) }, []); return h }
@@ -122,7 +123,8 @@ function Lock({ s, onIn, say, online }) {
 function App({ start }) {
   const { shop: s, ready, meta, waiting, online } = useStore(), hash = useHash()
   const [meId, setMe] = useState(null), [ask, setAsk] = useState(null), [msg, setMsg] = useState(''), [bad, setBad] = useState(''), [greet, setGreet] = useState(false)
-  const toast = useRef(null), timer = useRef(0)
+  const toast = useRef(null), timer = useRef(0), newer = useUpdate()
+  useEffect(() => { if (justUpdated()) say('Paynote is up to date') }, [])
   useEffect(() => { load().catch(() => setBad('Paynote could not open its storage. Private browsing blocks it, so open paynote.site in a normal window.')) }, [])
   useEffect(() => { listenForProblems((l) => say(l.length > 1 ? `${l.length} changes were refused. ${l[0]}` : `The server refused a change. ${l[0]}`)) }, [])
   const say = (t) => {
@@ -163,7 +165,7 @@ function App({ start }) {
     view = Page ? <div className="office"><nav aria-label="Office"><b><Logo />Paynote</b><button className="open" onClick={() => go('')}>Till</button>{allowed.map(([k, t]) => <button key={k} aria-current={k === hash ? 'page' : undefined} ref={k === hash ? (n) => { const v = n?.parentNode; if (v && v.scrollWidth > v.clientWidth) v.scrollLeft = n.offsetLeft - v.clientWidth / 2 + n.offsetWidth / 2 } : null} onClick={() => go(k)}>{t}</button>)}<button onClick={() => setMe(null)}>Lock</button></nav><main><Page {...props} /></main></div> : <Till {...props} />
   }
   const net = meta && me && (meta.removed ? 'This device was removed from the shop' : meta.paused ? 'This shop is blocked. Contact Paynote. Sales stay saved on this device.' : online === false ? (waiting ? `Offline, ${waiting} to send` : 'Offline, selling still works') : '')
-  return <>{net && <p className="net" role="status">{net}</p>}{view}{ask && <Sheet title="Manager PIN" onClose={() => setAsk(null)}><p>{ask.title}. A manager or owner types their PIN to allow it.</p><PinPad people={ask.people} onOk={(p) => { setAsk(null); ask.then(p) }} /></Sheet>}<div ref={toast} popover="manual" className="toast" role="status">{msg}</div></>
+  return <>{net ? <p className="net" role="status">{net}</p> : newer && me && <button className="net newer" onClick={applyUpdate}>New version ready. <u>Update now</u></button>}{view}{ask && <Sheet title="Manager PIN" onClose={() => setAsk(null)}><p>{ask.title}. A manager or owner types their PIN to allow it.</p><PinPad people={ask.people} onOk={(p) => { setAsk(null); ask.then(p) }} /></Sheet>}<div ref={toast} popover="manual" className="toast" role="status">{msg}</div></>
 }
 const slug = /^\/([a-z0-9-]+)\/?$/i.exec(location.pathname)?.[1].toLowerCase()
 const Admin = lazy(() => import('./Admin.jsx'))
@@ -172,4 +174,5 @@ const START = { login: 'login', signin: 'login', register: 'account', signup: 'a
 if (START[slug]) history.replaceState(null, '', '/' + location.hash)
 const token = /^#reset-([\w-]{43})$/.exec(location.hash)?.[1]
 addEventListener('hashchange', () => { if (/^#reset-/.test(location.hash)) location.reload() })
+keepUpdated()
 createRoot(document.getElementById('root')).render(slug === 'admin' || onAdmin ? <Suspense><Admin /></Suspense> : slug === 'install' ? <Install /> : slug && !START[slug] ? <Shop slug={slug} /> : token ? <Reset token={token} /> : <App start={START[slug] ?? 'welcome'} />)
