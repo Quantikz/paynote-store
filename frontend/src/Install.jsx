@@ -29,7 +29,7 @@ export function Install() {
     <p className="brand"><Logo />Paynote</p>
     <h1>{finished ? 'Paynote is installed' : 'Install Paynote'}</h1>
     <p>{finished ? 'Open it from its own icon, like any other app.' : 'It opens from its own icon, fills the screen and keeps selling with no internet. No app store needed.'}</p>
-    <Tabs dark label="Your device" value={NAMES[tab]} onChange={(t) => setTab(Object.keys(NAMES).find((k) => NAMES[k] === t))} items={Object.values(NAMES)} />
+    <Tabs label="Your device" value={NAMES[tab]} onChange={(t) => setTab(Object.keys(NAMES).find((k) => NAMES[k] === t))} items={Object.values(NAMES)} />
     {here && device.inside && <p className="heads-up"><b>You are inside another app.</b> Open {site}/install in {tab === 'ios' ? 'Safari' : 'Chrome'} first, because installing does not work from here.</p>}
     {here && apart && !installed && (has
       ? <p className="heads-up"><b>Your installed app will start empty.</b> {meta ? <>Your shop is saved in your account. In the app, choose “Log in”.</> : <>Apple keeps it apart from this browser, and {shop.shop.name} is saved only here. <a href="/#settings">Create your account</a> first, then log in inside the app.</>}</p>
