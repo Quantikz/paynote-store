@@ -11,8 +11,10 @@ import { Shop } from './Shop.jsx'
 import { Install } from './Install.jsx'
 import { apart, deviceName, useInstall } from './install.js'
 import * as O from './Office.jsx'
+import { Nav } from './Nav.jsx'
 
-const PAGES = [['today', 'Today', O.Today], ['sales', 'Sales', O.Sales, 'sell'], ['stock', 'Stock', O.Stock], ['deliveries', 'Deliveries', O.Deliveries, 'receive'], ['customers', 'Customers', O.Customers, 'customers'], ['cashup', 'Cash-up', O.CashUp, 'cashup'], ['staff', 'Staff', O.Staff, 'staff'], ['settings', 'Settings', O.Settings, 'staff']]
+const PAGES = [['today', 'Today', O.Today], ['sales', 'Sales', O.Sales, 'sell'], ['stock', 'Stock', O.Stock], ['deliveries', 'Deliveries', O.Deliveries, 'receive'], ['customers', 'Customers', O.Customers, 'customers'], ['cashup', 'Cash-up', O.CashUp, 'cashup'], ['staff', 'Staff', O.Staff, 'staff'], ['settings', 'Settings', O.Settings, 'staff'], ['link', 'Customer link', O.Link, 'staff'], ['account', 'Your account', O.Account, 'staff'], ['more', 'More', O.More]]
+const TOP = ['today', 'stock', 'customers', 'more']
 const useHash = () => { const [h, set] = useState(location.hash.slice(1)); useEffect(() => { const f = () => set(location.hash.slice(1)); addEventListener('hashchange', f); return () => removeEventListener('hashchange', f) }, []); return h }
 
 function Setup({ say, start, onNew }) {
@@ -115,7 +117,7 @@ function Lock({ s, onIn, say, online }) {
   const people = s.staff.filter((x) => x.active)
   const [who, setWho] = useState(people.length === 1 ? people[0].id : null)
   const p = people.find((x) => x.id === who)
-  return <div className="lock"><h1>{p ? `Hello, ${p.name.split(' ')[0]}` : s.shop.name}</h1><p>{p ? 'Enter your PIN' : 'Who is working?'}</p>
+  return <div className="lock">{!p && <Liquid level={0.3} h={60} />}<h1>{p ? `Hello, ${p.name.split(' ')[0]}` : s.shop.name}</h1><p>{p ? 'Enter your PIN' : 'Who is working?'}</p>
     {p ? <>{!lost && <PinPad key={p.id + p.hash} big people={[p]} onOk={onIn} />}<button className="plain" onClick={() => (p.role !== 'Owner' ? say('Ask the owner to give you a new PIN in Staff') : online ? setLost(true) : say('This shop has no account, so a lost PIN cannot be replaced'))}>Forgot PIN?</button>{lost && <NewPin p={p} say={say} onClose={() => setLost(false)} />}{people.length > 1 && <button className="btn grey" onClick={() => setWho(null)}>Someone else</button>}</> : <div className="faces">{people.map((x) => <button key={x.id} onClick={() => setWho(x.id)}><b>{x.name[0].toUpperCase()}</b>{x.name}</button>)}</div>}</div>
 }
 
@@ -157,18 +159,21 @@ function App({ start }) {
   else if (!me) view = <Lock s={s} say={say} online={!!meta && !meta.removed} onIn={(p) => setMe(p.id)} />
   else {
     const allowed = PAGES.filter((p) => !p[3] || c.can(me.role, p[3]) !== 'no')
-    const page = allowed.find((p) => p[0] === hash)
+    // Someone who cannot sell starts on Stock instead.
+    const at = c.can(me.role, 'sell') !== 'yes' && !allowed.some((p) => p[0] === hash) ? 'stock' : hash
+    const page = allowed.find((p) => p[0] === at)
     const Page = page?.[2]
     const props = { s, me, say, approve, go, lock: () => setMe(null) }
-    view = Page ? <div className="office"><nav aria-label="Office"><b><Logo />Paynote</b><button className="open" onClick={() => go('')}>Till</button>{allowed.map(([k, t]) => <button key={k} aria-current={k === hash ? 'page' : undefined} ref={k === hash ? (n) => { const v = n?.parentNode; if (v && v.scrollWidth > v.clientWidth) v.scrollLeft = n.offsetLeft - v.clientWidth / 2 + n.offsetWidth / 2 } : null} onClick={() => go(k)}>{t}</button>)}<button onClick={() => setMe(null)}>Lock</button></nav><main><Page {...props} /></main></div> : <Till {...props} />
+    view = Page ? <div className={'office' + (TOP.includes(at) ? '' : ' sub') + (['more', 'sales', 'staff', 'settings', 'account', 'link'].includes(at) ? ' slim' : '')}><Nav me={me} at={at} go={go} lock={props.lock} /><main><Page key={at} {...props} /></main></div> : <Till {...props} />
   }
   const net = meta && me && (meta.removed ? 'This device was removed from the shop' : meta.paused ? 'This shop is blocked. Contact Paynote. Sales stay saved on this device.' : online === false ? (waiting ? `Offline, ${waiting} to send` : 'Offline, selling still works') : '')
   return <>{net && <p className="net" role="status">{net}</p>}{view}{ask && <Sheet title="Manager PIN" onClose={() => setAsk(null)}><p>{ask.title}. A manager or owner types their PIN to allow it.</p><PinPad people={ask.people} onOk={(p) => { setAsk(null); ask.then(p) }} /></Sheet>}<div ref={toast} popover="manual" className="toast" role="status">{msg}</div></>
 }
 const slug = /^\/([a-z0-9-]+)\/?$/i.exec(location.pathname)?.[1].toLowerCase()
 const Admin = lazy(() => import('./Admin.jsx'))
+const onAdmin = location.hostname.startsWith('admin.')
 const START = { login: 'login', signin: 'login', register: 'account', signup: 'account' }
 if (START[slug]) history.replaceState(null, '', '/' + location.hash)
 const token = /^#reset-([\w-]{43})$/.exec(location.hash)?.[1]
 addEventListener('hashchange', () => { if (/^#reset-/.test(location.hash)) location.reload() })
-createRoot(document.getElementById('root')).render(slug === 'admin' ? <Suspense><Admin /></Suspense> : slug === 'install' ? <Install /> : slug && !START[slug] ? <Shop slug={slug} /> : token ? <Reset token={token} /> : <App start={START[slug] ?? 'welcome'} />)
+createRoot(document.getElementById('root')).render(slug === 'admin' || onAdmin ? <Suspense><Admin /></Suspense> : slug === 'install' ? <Install /> : slug && !START[slug] ? <Shop slug={slug} /> : token ? <Reset token={token} /> : <App start={START[slug] ?? 'welcome'} />)

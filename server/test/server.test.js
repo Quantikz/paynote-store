@@ -165,6 +165,13 @@ test('only a listed, confirmed admin with the emailed code gets in, and blocking
   l = await get(a.token); assert.deepEqual(l.log.map((x) => x.what), ['Unblocked', 'Blocked: No payment'])
   await post('/api/password/change', { ...boss, next: 'a brand new password' }); assert.equal((await get(a.token)).code, 401)
 })
+test('with its own address, admin answers there and nowhere else', async () => {
+  const two = buildApp({ pool, admins: ['boss@example.com'], adminUrl: 'https://admin.paynote.site' }), ask = (url, host) => two.inject({ url, headers: { host } })
+  const go = await ask('/admin', 'www.paynote.site'); assert.equal(go.statusCode, 302); assert.equal(go.headers.location, 'https://admin.paynote.site')
+  assert.equal((await ask('/api/admin/shops', 'www.paynote.site')).statusCode, 404); assert.equal((await ask('/api/admin/shops', 'admin.paynote.site')).statusCode, 401)
+  assert.equal((await ask('/api/devices', 'admin.paynote.site')).statusCode, 404); assert.equal((await ask('/api/devices', 'www.paynote.site')).statusCode, 401)
+  assert.equal((await ask('/api/health', 'admin.paynote.site')).statusCode, 200); assert.equal((await ask('/api/health', '127.0.0.1:8080')).statusCode, 200); await two.close()
+})
 test('the mailer talks to Resend the way it expects', async () => {
   const got = [], codes = [500, 200, 403], srv = createServer((q, r) => { let b = ''; q.on('data', (x) => (b += x)).on('end', () => { got.push({ h: q.headers, b: JSON.parse(b) }); r.writeHead(codes[got.length - 1], { 'Content-Type': 'application/json' }).end('{"message":"domain not verified"}') }) })
   await new Promise((f) => srv.listen(0, '127.0.0.1', f)); const mail = makeMailer({ key: 're_test', from: 'Paynote <no-reply@paynote.site>', api: `http://127.0.0.1:${srv.address().port}` }), m = { to: 'a@b.co', id: 'k1', subject: 'Hi <b>', body: ['One'], button: { label: 'Go', url: 'https://x.co/#reset-1' } }

@@ -4,6 +4,8 @@ import { api } from './store.js'
 import { Field, Liquid, Logo, Password, Sheet, Tabs } from './ui.jsx'
 
 const DAY = 864e5
+// On its own address, links to the till and to shops must go back to the main site.
+const MAIN = location.hostname.startsWith('admin.') ? location.origin.replace('//admin.', '//www.') : ''
 // Kept for this tab only, and the server ends it after 12 hours.
 const keep = { get: () => { try { return sessionStorage.getItem('paynote-admin') } catch { return null } }, set: (t) => { try { t ? sessionStorage.setItem('paynote-admin', t) : sessionStorage.removeItem('paynote-admin') } catch { /* private mode */ } } }
 const many = (n, one) => `${n.toLocaleString('en-NG')} ${one}${n === 1 ? '' : 's'}`
@@ -25,7 +27,7 @@ function Door({ onIn, note }) {
     {token ? <><h1>Check your email</h1><p>We sent a 6-digit code to <b>{f.email.trim()}</b>. It works for 10 minutes.</p><Field label="Code" id="ac" className="big-code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))} required /></>
       : <><h1>Admin</h1><p>Only for the people who run Paynote.</p><Field label="Email" id="ae" type="email" autoComplete="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} required /><Password id="ap" value={f.password} onChange={(password) => setF({ ...f, password })} /></>}
     {err && <p className="err" role="alert">{err}</p>}<button className="btn full tall" disabled={busy || (token && code.length < 6)}>{token ? 'Open admin' : 'Continue'}</button>
-    {token ? <button type="button" className="plain" onClick={() => { setToken(null); setCode(''); setErr('') }}>Start again</button> : <a className="plain" href="/">Go to the till</a>}</form></div>
+    {token ? <button type="button" className="plain" onClick={() => { setToken(null); setCode(''); setErr('') }}>Start again</button> : <a className="plain" href={MAIN + '/'}>Go to the till</a>}</form></div>
 }
 
 function Detail({ s, call, close }) {
@@ -34,7 +36,7 @@ function Detail({ s, call, close }) {
   const row = (k, v) => <p className="kv"><span>{k}</span><b>{v}</b></p>
   return <Sheet title={s.name} onClose={close}>
     {s.paused && <p className="heads-up"><b>Blocked on {day(s.paused)}</b>{s.why}</p>}
-    {row('Owner', <a href={`mailto:${s.email}`}>{s.email}</a>)}{row('Email confirmed', s.confirmed ? 'Yes' : 'No')}{row('Kind', s.kind)}{row('Joined', day(s.since))}{row('Last online', ago(s.seen))}{row('Devices', s.devices)}{row('Products', s.products)}{row('Sales in 30 days', s.sales.toLocaleString('en-NG'))}{s.link && row('Shop link', <a href={`/${s.link}`} target="_blank" rel="noreferrer">/{s.link}</a>)}
+    {row('Owner', <a href={`mailto:${s.email}`}>{s.email}</a>)}{row('Email confirmed', s.confirmed ? 'Yes' : 'No')}{row('Kind', s.kind)}{row('Joined', day(s.since))}{row('Last online', ago(s.seen))}{row('Devices', s.devices)}{row('Products', s.products)}{row('Sales in 30 days', s.sales.toLocaleString('en-NG'))}{s.link && row('Shop link', <a href={`${MAIN}/${s.link}`} target="_blank" rel="noreferrer">/{s.link}</a>)}
     {err && <p className="alarm" role="alert">{err}</p>}{ok && <p role="status"><b>{ok}</b></p>}
     {mode === 'block' ? <form onSubmit={(e) => { e.preventDefault(); run('admin/pause', { on: true, why }, 'Shop blocked') }}><p>Its tills stop sending sales and its customer link closes. Nothing is deleted, and unsent sales go through when you unblock it.</p><Field label="Why? Only admins see this" id="aw" maxLength={200} value={why} onChange={(e) => setWhy(e.target.value)} required /><button className="btn red full" disabled={busy}>Block {s.name}</button><button type="button" className="btn grey full" onClick={() => setMode('')}>Cancel</button></form>
       : mode === 'reset' ? <div className="stack"><p>We will email <b>{s.email}</b> a link to choose a new password. It works for 30 minutes.</p><button className="btn full" disabled={busy} onClick={() => run('admin/reset', {}, 'Reset link sent')}>Send the link</button><button className="btn grey full" onClick={() => setMode('')}>Cancel</button></div>

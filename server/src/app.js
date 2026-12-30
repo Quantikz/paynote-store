@@ -14,10 +14,18 @@ const creds = { email: { ...str(200), pattern: '^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$' 
 const body = (properties, required = Object.keys(properties)) => ({ schema: { body: { type: 'object', additionalProperties: false, properties, required } } })
 const UUID = '^[0-9a-f-]{36}$'
 
-export function buildApp({ pool, dist, mail = null, site = 'http://localhost:8080', trustProxy = false, logger = false, admins = [] }) {
+export function buildApp({ pool, dist, mail = null, site = 'http://localhost:8080', trustProxy = false, logger = false, admins = [], adminUrl = '' }) {
   const app = Fastify({ routerOptions: { maxParamLength: 100, ignoreTrailingSlash: true }, trustProxy, logger, bodyLimit: 1024 * 1024 * 4 })
   const codeSend = limiter(5, 60 * 60e3), byEmail = limiter(10, 15 * 60e3), byIp = limiter(40, 15 * 60e3), signups = limiter(10, 60 * 60e3), resetEmail = limiter(3, 60 * 60e3), resetIp = limiter(15, 60 * 60e3), orderIp = limiter(12, 60 * 60e3), orderShop = limiter(300, 60 * 60e3)
   const headers = JSON.parse(readFileSync(new URL('../../frontend/vercel.json', import.meta.url))).headers[0].headers
+
+  // With an address of its own, the admin page and its API answer only there, and that address serves nothing else.
+  const adminHost = adminUrl && new URL(adminUrl).hostname
+  if (adminHost) app.addHook('onRequest', async (req, rep) => {
+    const here = req.hostname === adminHost, path = req.url.split('?')[0]
+    if (!here && /^\/admin\/?$/i.test(path)) return rep.redirect(adminUrl, 302)
+    if (path.startsWith('/api/') && path !== '/api/health' && path.startsWith('/api/admin/') !== here) return rep.code(404).send({ error: 'Not found' })
+  })
 
   app.addHook('onSend', async (req, rep) => {
     for (const h of headers) rep.header(h.key, h.value)

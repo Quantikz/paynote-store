@@ -55,10 +55,22 @@ Point the DNS A records of `paynote.site` and `www.paynote.site` at the VPS. Kee
 
 ## Admin page
 
-`/admin` lists every shop, sends password reset links and blocks or unblocks a shop. It stays closed until you say who may open it:
+It lists every shop, sends password reset links and blocks or unblocks a shop. It stays closed until you say who may open it.
 
 1. Create a normal Paynote account with your own email and confirm it.
-2. Put that email in `.env` as `ADMIN_EMAIL=you@example.com`, or several with commas.
-3. Run `docker compose up -d` so the app reads it.
+2. Add a DNS record: type `A`, name `admin`, value the server's IP address.
+3. Add this to the Caddyfile, then reload Caddy. It makes the HTTPS certificate by itself.
 
-Every login needs the account password and a code sent to that email.
+   ```
+   admin.paynote.site {
+       reverse_proxy 127.0.0.1:8090
+   }
+   ```
+4. Put these in `.env`, then run `docker compose up -d`:
+
+   ```
+   ADMIN_EMAIL=you@example.com
+   ADMIN_URL=https://admin.paynote.site
+   ```
+
+Every login needs the account password and a code sent to that email. Several admins go in `ADMIN_EMAIL` with commas between them. Once `ADMIN_URL` is set, `/admin` on the main site sends you there and the admin API answers nowhere else.

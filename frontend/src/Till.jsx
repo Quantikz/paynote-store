@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as c from './core.js'
 import { act, recall, remember, useStore } from './store.js'
-import { Field, I, Icon, Keypad, Liquid, Photo, Scanner, Sheet, Stepper, Tabs, Logo } from './ui.jsx'
+import { Field, I, Icon, Keypad, Liquid, Photo, Row, Scanner, Sheet, Stepper, Tabs, Tank } from './ui.jsx'
+import { Nav } from './Nav.jsx'
 import { Receipt } from './Receipt.jsx'
 
 const empty = { cart: [], customerId: null, discount: 0 }
@@ -77,48 +78,40 @@ export function Till({ s, me, say, approve, go, lock }) {
     setSale(empty); setBasket(false); say('Sale held')
   }
   const basketView = (
-    <Basket {...{ till, s, sale, setSale, cart, t, customer, bump, setUi, hold }} onPay={() => setUi('pay')} />
+    <Basket {...{ s, sale, setSale, cart, t, customer, bump, setUi }} onPay={() => setUi('pay')} />
   )
-  const allowed = c.can(me.role, 'sell') === 'yes'
-  if (!allowed) return <main className="page"><h1>Till</h1><p>{me.role}s cannot sell. Ask the owner to change your role.</p><button className="btn" onClick={() => go('stock')}>Open stock</button></main>
-
+  const menu = cart.length > 0 && <button type="button" className="round" aria-label="Hold, discount or clear" onClick={() => setUi('menu')}><Icon d={I.more} /></button>
+  const held = s.held.length, fresh = orders.some((o) => o.status === 'new'), mine = !meta && c.can(me.role, 'staff') === 'yes'
   return (
-    <div className="till">
+    <div className={'till' + (cart.length ? ' busy' : '')}>
+      <Nav me={me} at="" go={go} lock={lock} />
       <main>
-        <header className="bar">
-          <h1><Logo />Paynote</h1>
-          {!meta && c.can(me.role, 'staff') === 'yes' && <button className="pill on acct" onClick={() => go('settings')}>Create account</button>}
-          <button className="pill" onClick={() => go('today')}>Office</button>
-          <button className="pill who" onClick={lock}><b>{me.name[0].toUpperCase()}</b>{me.name.split(' ')[0]}<Icon d={I.lock} s={18} /></button>
-          <button className="pill" onClick={() => setUi('held')}>Held<em>{s.held.length}</em></button>
-          {(meta || orders.length > 0) && <button className={'pill' + (orders.some((o) => o.status === 'new') ? ' on' : '')} onClick={() => setUi('orders')}>Orders<em>{orders.length}</em></button>}
-        </header>
-        <div className="find">
-          <label className="search"><Icon d={I.scan} /><input id="find" ref={search} aria-label="Scan a barcode or search" placeholder="Scan or type a product" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={enter} autoComplete="off" /></label>
-          <button className="scan" aria-label="Scan with the camera" onClick={() => setUi('scan')}><Icon d={I.scan} s={26} /></button>
-        </div>
+        <header className="bar"><h1>{s.shop.name}</h1>
+          <label className="search"><input id="find" ref={search} aria-label="Scan a barcode or search" placeholder="Scan or type a product" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={enter} autoComplete="off" /><button type="button" className="round" aria-label="Scan with the camera" onClick={() => setUi('scan')}><Icon d={I.scan} s={24} /></button></label>
+          <button className="me" onClick={lock} aria-label={`${me.name}, lock the till`}>{me.name[0].toUpperCase()}</button></header>
+        {(held > 0 || orders.length > 0 || mine) && <div className="alerts">{orders.length > 0 && <button className={'pill' + (fresh ? ' on' : '')} onClick={() => setUi('orders')}>Orders<em>{orders.length}</em></button>}{held > 0 && <button className="pill" onClick={() => setUi('held')}>Held<em>{held}</em></button>}{mine && <button className="pill" onClick={() => go('account')}>Create account</button>}</div>}
         {cats.length > 1 && <Tabs items={cats} value={cat} onChange={setCat} label="Category" />}
         <div className="tiles">
           {found.map((p) => {
             const n = cart.find((l) => l[0] === p.id)?.[1]
             return (
               <button key={p.id} className="tile" onClick={(e) => add(p, e)}>
-                <span className="fill" style={{ color: p.tint }}><Liquid level={p.stock / p.full} color={p.tint} h={12} moving={false} /></span>
+                <Liquid level={n ? Math.min(0.72, 0.36 + n * 0.08) : 0} h={26} />
                 {p.img ? <img src={p.img} alt="" /> : <b className="letter">{p.name[0].toUpperCase()}</b>}
-                <span className="t"><span>{p.name}</span><strong>{c.naira(p.price)}</strong> {p.unit === 'each' ? '' : `per ${p.unit}`}</span>
+                <span className="t"><span>{p.name}{c.isLow(p) && <i>, {p.stock > 0 ? `${p.stock} left` : 'none left'}</i>}</span><strong>{c.naira(p.price)}</strong> {p.unit === 'each' ? '' : `a ${p.unit}`}</span>
                 {n && <em className="n">{n}</em>}
-                {c.isLow(p) && <em className="low">{p.stock > 0 ? `${p.stock} left` : 'None left'}</em>}
               </button>
             )
           })}
         </div>
         {!found.length && <div className="blank"><h2>{s.products.length ? 'No product matches that' : 'Your shelves are empty'}</h2><p>{s.products.length ? 'Check the spelling, or add it in Stock.' : 'Add your first product, then sell it here.'}</p>{c.can(me.role, 'products') === 'yes' && <button className="btn" onClick={() => go('stock')}>Open stock</button>}</div>}
       </main>
-      <aside className="side" ref={side} aria-label="Current sale">{basketView}</aside>
-      <button className="mini" ref={(n) => { if (n?.offsetWidth) side.current = n }} onClick={() => setBasket(true)}><span>{cart.length ? `${cart.length} product${cart.length > 1 ? 's' : ''}` : 'Empty basket'}</span><strong>{c.naira(t.total)}</strong></button>
+      <aside className="side" ref={side} aria-label="Current sale"><header><h2>Basket</h2>{menu}</header>{basketView}</aside>
+      {cart.length > 0 && <button className="mini" ref={(n) => { if (n?.offsetWidth) side.current = n }} onClick={() => setBasket(true)}><span>{cart.length} product{cart.length > 1 ? 's' : ''}</span><strong>{c.naira(t.total)}</strong></button>}
 
       {flies.map((f) => <span key={f.k} aria-hidden="true" className="fx" style={{ '--dx': f.dx + 'px', left: f.x, top: f.y }}><img className="fy" src={f.img} alt="" style={{ '--dy': f.dy + 'px' }} /></span>)}
-      {basket && <Sheet title="Basket" onClose={() => setBasket(false)}><div className="in-sheet">{basketView}</div></Sheet>}
+      {basket && <Sheet full title="Basket" extra={menu} onClose={() => setBasket(false)}>{basketView}</Sheet>}
+      {ui === 'menu' && <Sheet title={`Sale ${c.saleNo(till, c.nextSeq(s, till))}`} onClose={() => setUi('')}><div className="rows"><Row label="Hold" note="Keep it and serve someone else" onClick={() => { setUi(''); hold() }} /><Row label={sale.discount ? 'Remove the discount' : 'Discount'} note={sale.discount ? c.naira(sale.discount) + ' off now' : 'Take an amount off'} onClick={() => { if (sale.discount) { setSale((x) => ({ ...x, discount: 0, boss: null })); setUi('') } else setUi('discount') }} /><Row warn label="Clear the basket" onClick={() => { setSale(empty); setBasket(false); setUi('') }} /></div></Sheet>}
       {ui === 'scan' && <Scanner onClose={() => setUi('')} onCode={(v) => { code(v); setUi('') }} />}
       {ui === 'orders' && <Sheet title="Orders from customers" onClose={() => setUi('')}>
         {!orders.length && <div className="blank"><h2>No orders waiting</h2><p>Share your shop link from Settings and orders appear here.</p></div>}
@@ -142,23 +135,22 @@ export function Till({ s, me, say, approve, go, lock }) {
   )
 }
 
-function Basket({ till, sale, setSale, cart, t, customer, bump, setUi, hold, onPay, s }) {
+function Basket({ sale, setSale, cart, t, customer, bump, setUi, onPay, s }) {
   const none = !cart.length, order = s.orders.find((o) => o.id === sale.orderId)
   return (
     <div className="basket">
-      <header><div><h2>Sale {c.saleNo(till, c.nextSeq(s, till))}</h2><small>{none ? 'Empty basket' : order ? `Order ${order.code} for ${order.name}${order.total !== t.sub ? `, was ${c.naira(order.total)}` : ''}` : `${cart.length} product${cart.length > 1 ? 's' : ''}`}</small></div>
-        <button className={'pill grey' + (customer ? ' on' : '')} onClick={() => (customer ? setSale((x) => ({ ...x, customerId: null })) : setUi('customer'))}>{customer ? customer.name + ' ✕' : 'Add customer'}</button></header>
+      {order && <p className="heads-up"><b>Order {order.code} for {order.name}</b>{order.total !== t.sub && `It was ${c.naira(order.total)} when they sent it.`}</p>}
       <div className="lines">
         {none && <div className="blank"><h2>Ready for the next customer</h2><p>Scan an item or tap a product.</p></div>}
         {cart.map(([id, n]) => {
           const p = s.products.find((x) => x.id === id)
           return <div className="line" key={id}><Photo p={p} /><span className="g"><b>{p.name}</b><small>{c.naira(c.lineTotal(p.price, n))}{n > p.stock ? ', more than you have in stock' : ''}</small></span><Stepper name={p.name} value={p.unit === 'kg' ? <input className="qty" aria-label={`Kilos of ${p.name}`} inputMode="decimal" defaultValue={n} key={n} onBlur={(e) => { const v = c.qtyOf(e.target.value); setSale((x) => ({ ...x, cart: v ? x.cart.map((l) => (l[0] === id ? [id, v] : l)) : x.cart.filter((l) => l[0] !== id) })) }} onKeyDown={(e) => e.key === 'Enter' && e.target.blur()} /> : n} onDec={() => bump(p, -1)} onInc={() => bump(p, 1)} /></div>
         })}
+        {!none && <button className="who" onClick={() => (customer ? setSale((x) => ({ ...x, customerId: null })) : setUi('customer'))} aria-label={customer ? `Remove ${customer.name}` : undefined}><Icon d={I.people} />{customer ? customer.name : 'Add a customer'}{customer && <Icon d={I.x} s={18} />}</button>}
       </div>
       <footer>
         {t.disc > 0 && <><p><span>Subtotal</span><b>{c.naira(t.sub)}</b></p><p><span>Discount</span><b>{c.naira(-t.disc)}</b></p></>}
         {t.vat > 0 && <p className="soft"><span>VAT included</span><span>{c.naira(t.vat)}</span></p>}
-        <div className="trio"><button className="btn grey" disabled={none} onClick={hold}>Hold</button><button className="btn grey" disabled={none} onClick={() => (sale.discount ? setSale((x) => ({ ...x, discount: 0, boss: null })) : setUi('discount'))}>{sale.discount ? 'No discount' : 'Discount'}</button><button className="btn grey" disabled={none} onClick={() => setSale(empty)}>Clear</button></div>
         <button className="paybtn" disabled={none} onClick={onPay}><span>Take payment</span><strong>{c.naira(t.total)}</strong></button>
       </footer>
     </div>
@@ -195,7 +187,7 @@ function Pay({ s, me, say, cart, sale, t, customer, till, onClose, onDone }) {
   const paid = c.paidSum(pays), left = Math.max(0, total - paid)
   const given = m === 'Cash' ? c.whole(entry) : 0
   const notes = [...new Set([500, 1000, 5000, 10000].map((r) => Math.ceil(left / r) * r))].filter((v) => v > left).slice(0, 3)
-  const wave = done ? 1 : total ? (Math.min(total, paid + given) / total) * 0.62 : 0
+  const wave = total ? Math.min(total, paid + given) / total : 0
 
   async function take() {
     if (saving.current) return
@@ -214,29 +206,28 @@ function Pay({ s, me, say, cart, sale, t, customer, till, onClose, onDone }) {
     } catch (e) { say(e.message) }
     saving.current = false
   }
-  const label = { Cash: given && given < left ? `Take ${c.naira(given)} and split the rest` : given > left ? `Take cash, give ${c.naira(given - left)} change` : `Take ${c.naira(left)} cash`, Transfer: `${c.naira(c.whole(entry) || left)} has landed`, Card: `Card paid ${c.naira(c.whole(entry) || left)}`, Credit: `Add ${c.naira(c.whole(entry) || left)} to balance` }[m]
+  const label = { Cash: given && given < left ? `Take ${c.naira(given)} and split the rest` : `Take ${c.naira(given || left)} cash`, Transfer: `${c.naira(c.whole(entry) || left)} has landed`, Card: `Card paid ${c.naira(c.whole(entry) || left)}`, Credit: `Add ${c.naira(c.whole(entry) || left)} to balance` }[m]
 
+  const short = given < left
   return (
-    <Sheet title={done ? 'Sale complete' : 'How are they paying?'} onClose={onClose} wide>
-      <div className="pay">
-        <section className="tank"><Liquid level={wave} h={34} />
-          <div><span>{done ? (done.change ? 'Change to give back' : 'Paid in full') : given ? 'Cash given' : 'Left to pay'}</span><strong>{c.naira(done ? done.change || done.total : given || left)}</strong></div>
-          <div>{pays.map((p, i) => <p key={i}><b>{p.m}</b><b>{c.naira(p.a)}</b></p>)}<p><span>Sale total</span><span>{c.naira(total)}</span></p></div></section>
-        {done ? <section className="done"><span className="tick"><Icon d={I.check} s={42} /></span><h3>{done.change ? `Give ${c.naira(done.change)} change` : 'Payment complete'}</h3><p>Stock and today’s report are updated.</p><Receipt shop={s.shop} sale={done} customer={s.customers.find((x) => x.id === done.customerId)} /><button className="btn full tall" onClick={onClose}>Next customer</button></section>
-          : <section>
-            <Tabs dark items={c.METHODS} value={m} onChange={(v) => { setM(v); setEntry('') }} label="Payment method" />
-            {m === 'Cash' ? <><div className="notes"><button onClick={() => setEntry(String(left))}>Exact</button>{notes.map((v) => <button key={v} onClick={() => setEntry(String(v))}>{c.naira(v)}</button>)}</div>
+    <Sheet title={done ? '' : 'Take payment'} onClose={onClose} wide full flood={done ? 1 : 0}>
+      {done ? <section className="done"><div className="g"><span className="tick"><Icon d={I.check} s={42} /></span><h3>{done.change ? 'Give change' : 'Payment complete'}</h3><strong>{c.naira(done.change || done.total)}</strong><p>Sale {done.no} is saved.</p></div><Receipt shop={s.shop} sale={done} customer={s.customers.find((x) => x.id === done.customerId)} /><button className="btn full tall" onClick={onClose}>Next customer</button></section>
+        : <div className="pay">
+          <Tank level={wave} label={!given ? (pays.length ? 'Left to pay' : 'To pay') : short ? 'Still to pay' : 'Give change'} value={c.naira(!given ? left : short ? left - given : given - left)} note={given ? `Customer gave ${c.naira(given)} for ${c.naira(left)}` : null}>{pays.map((p, i) => <span key={i}>{p.m} {c.naira(p.a)} taken</span>)}</Tank>
+          <section>
+            <Tabs center items={c.METHODS} value={m} onChange={(v) => { setM(v); setEntry('') }} label="Payment method" />
+            {m === 'Cash' ? <><div className="notes"><button aria-pressed={given === left && given > 0} onClick={() => setEntry(String(left))}>Exact</button>{notes.map((v) => <button key={v} aria-pressed={given === v} onClick={() => setEntry(String(v))}>{c.naira(v)}</button>)}</div>
               <Keypad onKey={(k) => setEntry(k === '⌫' ? entry.slice(0, -1) : (entry + k).replace(/^0+/, '').slice(0, 9))} /></>
               : <div className="how">
                 {m === 'Transfer' && (s.shop.accountNo ? <><span>Customer sends to</span><strong>{s.shop.accountNo}</strong><span>{s.shop.bank}, {s.shop.accountName}</span></> : <><strong>No account saved</strong><span>Add your bank account in Settings so customers see it here.</span></>)}
                 {m === 'Transfer' && <p><b>Check your own bank app before you confirm. Don’t trust a screenshot or an SMS on the customer’s phone.</b></p>}
                 {m === 'Card' && <><strong>Use your card machine</strong><span>Type {c.naira(left)} on the machine. Confirm here only after it says approved.</span></>}
-                {m === 'Credit' && (customer ? <><strong>{customer.name}</strong><span>Owes {c.naira(customer.owe)} of a {c.naira(customer.limit)} limit.</span></> : <><strong>Choose a customer first</strong><span>Close this and tap Add customer, so you know who owes the money.</span></>)}
+                {m === 'Credit' && (customer ? <><strong>{customer.name}</strong><span>Owes {c.naira(customer.owe)} of a {c.naira(customer.limit)} limit.</span></> : <><strong>Choose a customer first</strong><span>Close this and tap Add a customer, so you know who owes the money.</span></>)}
                 <Field label="Amount, if they are splitting the bill" id="part" inputMode="numeric" placeholder={String(left)} value={entry} onChange={(e) => setEntry(e.target.value.replace(/\D/g, ''))} />
               </div>}
             <button className="btn full tall" disabled={m === 'Credit' && !customer} onClick={take}>{label}</button>
-          </section>}
-      </div>
+          </section>
+        </div>}
     </Sheet>
   )
 }

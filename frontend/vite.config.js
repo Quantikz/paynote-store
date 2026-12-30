@@ -10,7 +10,7 @@ export default defineConfig({
       registerType: 'autoUpdate',
       // Plain registration: a new version is picked up on the next open and never reloads the page during a sale.
       injectRegister: 'script-defer',
-      workbox: { skipWaiting: true, clientsClaim: true, globPatterns: ['**/*.{js,css,html,png,svg,webp,woff2}'], cleanupOutdatedCaches: true, navigateFallbackDenylist: [/^\/api\//] },
+      workbox: { skipWaiting: true, clientsClaim: true, globPatterns: ['**/*.{js,css,html,png,svg,webp,woff2}'], cleanupOutdatedCaches: true, navigateFallbackDenylist: [/^\/api\//, /^\/admin/] },
       manifest: {
         name: 'Paynote', short_name: 'Paynote', id: '/?pwa=true', start_url: '/', scope: '/', display: 'standalone',
         description: 'Point of sale for supermarkets and shops', theme_color: '#eef1ef', background_color: '#eef1ef',
