@@ -52,3 +52,13 @@ Point the DNS A records of `paynote.site` and `www.paynote.site` at the VPS. Kee
 | Owner cannot open their email any more (check who is asking first) | `docker compose exec app npm run reset-password -- owner@example.com` |
 | Backups | `./backups`, one a day, kept 14 days. Copy them to another machine too. |
 | Restore | `docker compose stop app && docker compose exec -T db pg_restore -U paynote -d paynote --clean --if-exists < backups/FILE.dump && docker compose start app` |
+
+## Admin page
+
+`/admin` lists every shop, sends password reset links and blocks or unblocks a shop. It stays closed until you say who may open it:
+
+1. Create a normal Paynote account with your own email and confirm it.
+2. Put that email in `.env` as `ADMIN_EMAIL=you@example.com`, or several with commas.
+3. Run `docker compose up -d` so the app reads it.
+
+Every login needs the account password and a code sent to that email.

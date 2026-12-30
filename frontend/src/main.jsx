@@ -1,6 +1,6 @@
 import '@fontsource-variable/plus-jakarta-sans'
 import './styles.css'
-import { useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import * as c from './core.js'
 import { api, getMeta, hashPin, joinShop, listenForProblems, load, newSalt, register, sendReset, startShop, sync, useStore } from './store.js'
@@ -162,12 +162,13 @@ function App({ start }) {
     const props = { s, me, say, approve, go, lock: () => setMe(null) }
     view = Page ? <div className="office"><nav aria-label="Office"><b><Logo />Paynote</b><button className="open" onClick={() => go('')}>Till</button>{allowed.map(([k, t]) => <button key={k} aria-current={k === hash ? 'page' : undefined} ref={k === hash ? (n) => { const v = n?.parentNode; if (v && v.scrollWidth > v.clientWidth) v.scrollLeft = n.offsetLeft - v.clientWidth / 2 + n.offsetWidth / 2 } : null} onClick={() => go(k)}>{t}</button>)}<button onClick={() => setMe(null)}>Lock</button></nav><main><Page {...props} /></main></div> : <Till {...props} />
   }
-  const net = meta && me && (meta.removed ? 'This device was removed from the shop' : online === false ? (waiting ? `Offline, ${waiting} to send` : 'Offline, selling still works') : '')
+  const net = meta && me && (meta.removed ? 'This device was removed from the shop' : meta.paused ? 'This shop is blocked. Contact Paynote. Sales stay saved on this device.' : online === false ? (waiting ? `Offline, ${waiting} to send` : 'Offline, selling still works') : '')
   return <>{net && <p className="net" role="status">{net}</p>}{view}{ask && <Sheet title="Manager PIN" onClose={() => setAsk(null)}><p>{ask.title}. A manager or owner types their PIN to allow it.</p><PinPad people={ask.people} onOk={(p) => { setAsk(null); ask.then(p) }} /></Sheet>}<div ref={toast} popover="manual" className="toast" role="status">{msg}</div></>
 }
 const slug = /^\/([a-z0-9-]+)\/?$/i.exec(location.pathname)?.[1].toLowerCase()
+const Admin = lazy(() => import('./Admin.jsx'))
 const START = { login: 'login', signin: 'login', register: 'account', signup: 'account' }
 if (START[slug]) history.replaceState(null, '', '/' + location.hash)
 const token = /^#reset-([\w-]{43})$/.exec(location.hash)?.[1]
 addEventListener('hashchange', () => { if (/^#reset-/.test(location.hash)) location.reload() })
-createRoot(document.getElementById('root')).render(slug === 'install' ? <Install /> : slug && !START[slug] ? <Shop slug={slug} /> : token ? <Reset token={token} /> : <App start={START[slug] ?? 'welcome'} />)
+createRoot(document.getElementById('root')).render(slug === 'admin' ? <Suspense><Admin /></Suspense> : slug === 'install' ? <Install /> : slug && !START[slug] ? <Shop slug={slug} /> : token ? <Reset token={token} /> : <App start={START[slug] ?? 'welcome'} />)

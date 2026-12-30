@@ -9,7 +9,7 @@ import { makeMailer } from '../src/mail.js'
 const url = process.env.TEST_DATABASE_URL
 if (!url || !/test/.test(url)) throw new Error('Set TEST_DATABASE_URL to an empty database with "test" in its name')
 const pool = makePool(url), sent = []; let app
-before(async () => { await pool.query('drop schema public cascade; create schema public'); await migrate(pool); await migrate(pool); app = buildApp({ pool, mail: async (m) => { sent.push(m) }, site: 'https://www.paynote.site' }) })
+before(async () => { await pool.query('drop schema public cascade; create schema public'); await migrate(pool); await migrate(pool); app = buildApp({ pool, mail: async (m) => { sent.push(m) }, site: 'https://www.paynote.site', admins: ['boss@example.com', 'fake@example.com'] }) })
 after(async () => { await app.close(); await pool.end() })
 
 let X2
@@ -140,6 +140,30 @@ test('an email is confirmed only with the code, on the shop\'s own till', async 
   assert.equal((await post('/api/email/change', { email, password: PW, next: 'Right@Example.com' }, T.token)).email, 'right@example.com'); assert.equal(sent.at(-1).to, 'right@example.com')
   assert.equal((await post('/api/email/confirm', { code: code() }, T.token)).code, 200); assert.deepEqual(await acct(), { email: 'right@example.com', confirmed: true }); assert.equal((await post('/api/email/send', {}, T.token)).code, 409)
   await post('/api/email/change', { email: 'right@example.com', password: PW, next: 'third@example.com' }, T.token); assert.ok(sent.some((m) => m.to === 'right@example.com' && /was changed/.test(m.subject))); assert.equal((await acct()).confirmed, false)
+})
+test('only a listed, confirmed admin with the emailed code gets in, and blocking a shop loses nothing', async () => {
+  const get = async (t) => { const r = await app.inject({ url: '/api/admin/shops', headers: t ? { authorization: 'Bearer ' + t } : {} }); return { code: r.statusCode, ...r.json() } }
+  const codeFor = (to, part) => sent.filter((m) => m.to === to && m.subject.includes(part)).at(-1).subject.slice(0, 6)
+  const boss = { email: 'boss@example.com', password: PW }, own = await post('/api/signup', { ...boss, device: 'x', state: fresh('Boss Shop') }), shopper = { email: 'keeper@example.com', password: PW }
+  const k = await post('/api/signup', { ...shopper, device: 'till', state: fresh('Keeper Shop') }), T = new Till(k); await T.sync()
+  assert.equal((await post('/api/admin/login', boss)).code, 403) // on the list but not confirmed
+  assert.equal((await post('/api/email/confirm', { code: codeFor(boss.email, 'your Paynote code') }, own.token)).code, 200)
+  assert.equal((await post('/api/admin/login', shopper)).code, 403); assert.equal((await post('/api/admin/login', { ...boss, password: 'wrong wrong wrong' })).code, 401)
+  const a = await post('/api/admin/login', boss); assert.equal((await get(a.token)).code, 401) // no code yet
+  const right = codeFor(boss.email, 'admin code'), wrong = right === '000000' ? '111111' : '000000'
+  assert.equal((await post('/api/admin/code', { code: wrong }, a.token)).code, 400); assert.equal((await post('/api/admin/code', { code: right }, a.token)).code, 200); assert.equal((await get()).code, 401); assert.equal((await get(k.token)).code, 401)
+  const guess = await post('/api/admin/login', boss), real = codeFor(boss.email, 'admin code'); for (let i = 0; i < 5; i++) await post('/api/admin/code', { code: real === '000000' ? '111111' : '000000' }, guess.token)
+  assert.equal((await post('/api/admin/code', { code: real }, guess.token)).code, 401)
+  let l = await get(a.token), row = l.shops.find((x) => x.name === 'Keeper Shop'); assert.equal(row.email, shopper.email); assert.ok(!JSON.stringify(l).includes('total_sales') && !('data' in row))
+  assert.equal((await post('/api/admin/reset', { shop: row.id }, a.token)).code, 409); assert.equal((await post('/api/admin/pause', { shop: row.id, on: true, why: ' ' }, a.token)).code, 400)
+  assert.equal((await post('/api/admin/pause', { shop: row.id, on: true, why: 'No payment' }, k.token)).code, 401)
+  assert.equal((await post('/api/admin/pause', { shop: row.id, on: true, why: 'No payment' }, a.token)).code, 200)
+  const op = T.sale('Mango', 1, [{ m: 'Cash', a: 50000 }]), n = T.stock('Mango')
+  assert.equal((await post('/api/sync', { since: T.rev, ops: [op] }, T.token)).code, 423); assert.equal((await post('/api/login', { ...shopper, device: 'y' })).code, 423); assert.equal((await post('/api/signup', { ...shopper, device: 'y', state: fresh() })).code, 423)
+  assert.equal((await post('/api/admin/pause', { shop: row.id, on: false, why: '' }, a.token)).code, 200)
+  const [res] = await T.sync([op]); assert.ok(!res.error, res.error); assert.equal(T.stock('Mango'), n - 1)
+  l = await get(a.token); assert.deepEqual(l.log.map((x) => x.what), ['Unblocked', 'Blocked: No payment'])
+  await post('/api/password/change', { ...boss, next: 'a brand new password' }); assert.equal((await get(a.token)).code, 401)
 })
 test('the mailer talks to Resend the way it expects', async () => {
   const got = [], codes = [500, 200, 403], srv = createServer((q, r) => { let b = ''; q.on('data', (x) => (b += x)).on('end', () => { got.push({ h: q.headers, b: JSON.parse(b) }); r.writeHead(codes[got.length - 1], { 'Content-Type': 'application/json' }).end('{"message":"domain not verified"}') }) })
