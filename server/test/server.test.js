@@ -58,6 +58,19 @@ test('many tills syncing at the same moment keep stock exact', async () => {
   const rs = await Promise.all(jobs); assert.ok(rs.every((r) => r.code === 200 && r.results[0].error === null))
   await A.sync(); await B.sync(); assert.equal(A.stock('Orange'), before - 20); assert.equal(B.stock('Orange'), before - 20)
 })
+test('the till that takes payment first gets the last one', async () => {
+  await A.sync(); await B.sync(); const g = A.s.products.find((x) => x.name === 'Ginger'), keep = (t, qty) => post('/api/reserve', { lines: qty ? [{ pid: g.id, qty }] : [] }, t.token)
+  assert.equal(g.stock, 3)
+  // Both ask at the same moment for more than there is for two.
+  const both = await Promise.all([keep(A, 2), keep(B, 2)]); assert.deepEqual(both.map((x) => x.code).sort(), [200, 409]); assert.match(both.find((x) => x.code === 409).error, /Only 1 kg of Ginger is free. Another till/)
+  const [win, lose] = both[0].code === 200 ? [A, B] : [B, A]
+  assert.equal((await keep(lose, 1)).code, 200); assert.equal((await keep(win, 3)).code, 409); assert.equal((await keep(win, 2)).code, 200, 'asking again keeps your own')
+  await keep(lose, 0); assert.equal((await keep(win, 3)).code, 200); assert.match((await keep(lose, 1)).error, /Another till is selling the last Ginger/)
+  await keep(win, 0); assert.equal((await keep(lose, 1)).code, 200, 'closing the payment lets go')
+  assert.equal((await keep(win, 2)).code, 200); await win.sync([win.sale('Ginger', 2, [{ m: 'Cash', a: 7000 }])]); assert.equal((await pool.query('select count(*)::int as n from reservations')).rows[0].n, 1, 'a finished sale lets go of its own only')
+  assert.match((await keep(win, 1)).error, /Another till/); await pool.query("update reservations set expires_at = now() - interval '1 second'"); assert.equal((await keep(win, 1)).code, 200, 'a till that died lets go'); await keep(win, 0)
+  assert.match((await keep(lose, 2)).error, /^Only 1 kg of Ginger left$/); assert.equal((await post('/api/reserve', { lines: [{ pid: g.id, qty: -1 }] }, A.token)).code, 400); await A.sync(); await B.sync()
+})
 test('credit, refund, repayment and cash-up agree between till and server', async () => {
   const k = A.s.customers[0].id
   await A.sync([A.sale('Watermelon', 2, [{ m: 'Credit', a: 4750 }], { customerId: k })]); assert.equal(A.s.customers[0].owe, 4750)

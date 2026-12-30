@@ -83,6 +83,8 @@ export async function runOps(c, shop, device, ops) {
       if (op.till !== device.till) throw new Error('This record belongs to another till')
       const before = await loadFor(c, shop, op)
       await save(c, shop, before, apply(before, op))
+      // The sale has now taken its goods off the stock, so they no longer need keeping.
+      if (op.type === 'sale') await c.query('delete from reservations where device_id = $1', [device.id])
       await c.query('release savepoint one')
     } catch (e) {
       await c.query('rollback to savepoint one')

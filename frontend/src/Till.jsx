@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as c from './core.js'
-import { act, recall, remember, useStore } from './store.js'
+import { act, claim, recall, remember, useStore } from './store.js'
 import { Field, I, Icon, Keypad, Liquid, Photo, Scanner, Sheet, Stepper, Tabs, Logo } from './ui.jsx'
 import { Receipt } from './Receipt.jsx'
 
@@ -17,6 +17,7 @@ export function Till({ s, me, say, approve, go, lock }) {
   const [ui, setUi] = useState('') // orders, scan, pay, held, customer, discount
   const [basket, setBasket] = useState(false)
   const [flies, setFlies] = useState([])
+  const [asking, setAsking] = useState(false)
   const side = useRef(null)
   const search = useRef(null)
   const cats = ['All', ...s.shop.cats]
@@ -80,8 +81,14 @@ export function Till({ s, me, say, approve, go, lock }) {
     try { await act('hold', { cart, customerId: sale.customerId, discount: sale.discount, ...(sale.orderId ? { orderId: sale.orderId } : {}) }, { by: me.id }) } catch (e) { return say(e.message) }
     setSale(empty); setBasket(false); say('Sale held')
   }
+  async function toPay() {
+    if (asking) return
+    setAsking(true)
+    try { await claim(cart); setUi('pay') } catch (e) { say(e.message) }
+    setAsking(false)
+  }
   const basketView = (
-    <Basket {...{ till, s, sale, setSale, cart, t, customer, bump, setQty, setUi, hold }} onPay={() => setUi('pay')} />
+    <Basket {...{ till, s, sale, setSale, cart, t, customer, bump, setQty, setUi, hold, asking }} onPay={toPay} />
   )
   const allowed = c.can(me.role, 'sell') === 'yes'
   if (!allowed) return <main className="page"><h1>Till</h1><p>{me.role}s cannot sell. Ask the owner to change your role.</p><button className="btn" onClick={() => go('stock')}>Open stock</button></main>
@@ -146,7 +153,7 @@ export function Till({ s, me, say, approve, go, lock }) {
   )
 }
 
-function Basket({ till, sale, setSale, cart, t, customer, bump, setQty, setUi, hold, onPay, s }) {
+function Basket({ till, sale, setSale, cart, t, customer, bump, setQty, setUi, hold, asking, onPay, s }) {
   const none = !cart.length, over = cart.some(([id, n]) => n > c.canSell(s.products.find((x) => x.id === id))), order = s.orders.find((o) => o.id === sale.orderId)
   return (
     <div className="basket">
@@ -163,7 +170,7 @@ function Basket({ till, sale, setSale, cart, t, customer, bump, setQty, setUi, h
         {t.disc > 0 && <><p><span>Subtotal</span><b>{c.naira(t.sub)}</b></p><p><span>Discount</span><b>{c.naira(-t.disc)}</b></p></>}
         {t.vat > 0 && <p className="soft"><span>VAT included</span><span>{c.naira(t.vat)}</span></p>}
         <div className="trio"><button className="btn grey" disabled={none} onClick={hold}>Hold</button><button className="btn grey" disabled={none} onClick={() => (sale.discount ? setSale((x) => ({ ...x, discount: 0, boss: null })) : setUi('discount'))}>{sale.discount ? 'No discount' : 'Discount'}</button><button className="btn grey" disabled={none} onClick={() => setSale(empty)}>Clear</button></div>
-        <button className="paybtn" disabled={none || over} onClick={onPay}><span>{over ? 'Not enough stock' : 'Take payment'}</span><strong>{c.naira(t.total)}</strong></button>
+        <button className="paybtn" disabled={none || over || asking} onClick={onPay}><span>{over ? 'Not enough stock' : asking ? 'Checking stock…' : 'Take payment'}</span><strong>{c.naira(t.total)}</strong></button>
       </footer>
     </div>
   )
@@ -194,7 +201,12 @@ function Pay({ s, me, say, cart, sale, t, customer, till, onClose, onDone }) {
   const [entry, setEntry] = useState('')
   const [pays, setPays] = useState([])
   const [done, setDone] = useState(null)
-  const saving = useRef(false)
+  const saving = useRef(false), sold = useRef(false)
+  // The goods stay kept while this is open. Leaving without a sale lets the other tills have them again.
+  useEffect(() => {
+    const t = setInterval(() => { if (!sold.current) claim(cart).catch(() => {}) }, 2 * 60e3)
+    return () => { clearInterval(t); if (!sold.current) claim([]) }
+  }, [])
   const total = done?.total ?? t.total
   const paid = c.paidSum(pays), left = Math.max(0, total - paid)
   const given = m === 'Cash' ? c.whole(entry) : 0
@@ -208,6 +220,7 @@ function Pay({ s, me, say, cart, sale, t, customer, till, onClose, onDone }) {
     if (c.paidSum(next) < total) { setPays(next); setEntry(''); return }
     saving.current = true
     try {
+      sold.current = true
       const op = await act('sale', (x, n) => {
         const d = c.makeSale(x, { cart, pays: next, customerId: sale.customerId, discount: sale.discount, till: n, orderId: sale.orderId })
         if (d.total !== total) throw new Error('A price changed on another screen. Close this and check the basket.')
@@ -215,7 +228,7 @@ function Pay({ s, me, say, cart, sale, t, customer, till, onClose, onDone }) {
       }, { by: me.id, ok: sale.discount && sale.boss !== me.id ? sale.boss : null })
       const saved = { ...op.data, id: op.id, at: op.at, till: op.till, staff: me.name }
       setPays(next); setDone(saved); onDone()
-    } catch (e) { say(e.message) }
+    } catch (e) { sold.current = false; say(e.message) }
     saving.current = false
   }
   const label = { Cash: given && given < left ? `Take ${c.naira(given)} and split the rest` : given > left ? `Take cash, give ${c.naira(given - left)} change` : `Take ${c.naira(left)} cash`, Transfer: `${c.naira(c.whole(entry) || left)} has landed`, Card: `Card paid ${c.naira(c.whole(entry) || left)}`, Credit: `Add ${c.naira(c.whole(entry) || left)} to balance` }[m]

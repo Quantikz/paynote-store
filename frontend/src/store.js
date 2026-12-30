@@ -66,10 +66,10 @@ export const replaceShop = (s) => change((n) => { if (n.meta) throw new Error('T
 
 // ---- online account ----
 export class Refused extends Error { constructor(m, code) { super(m); this.code = code } }
-export async function api(path, body, token) {
+export async function api(path, body, token, ms = 60000) {
   let r
   try {
-    r = await fetch('/api/' + path, { method: body ? 'POST' : 'GET', headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(60000) })
+    r = await fetch('/api/' + path, { method: body ? 'POST' : 'GET', headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(ms) })
   } catch { throw new Refused('No connection to the Paynote server. Check the internet and try again.', 0) }
   const j = await r.json().catch(() => null)
   if (!j) throw new Refused('The Paynote server did not answer properly', r.status === 200 ? 404 : r.status)
@@ -162,6 +162,16 @@ async function cycle() {
     if (no.length) onProblem(no.map((x) => x.error))
     if (!r.more && !n.ops.length) return
   }
+}
+// Asks the server to keep these goods for this till while it takes payment. Throws only when another till has them.
+// With no connection, or a slow one, selling goes on: a shop must never stop because the internet did.
+let lastClaim = Promise.resolve() // one after the other, so letting go can never overtake the next request
+export function claim(cart) { const p = lastClaim.then(() => keep(cart)); lastClaim = p.catch(() => {}); return p }
+async function keep(cart) {
+  if (!snap.meta || snap.meta.removed || !navigator.onLine) return
+  // Sales made a moment ago must reach the server first, or it would count their goods as still here.
+  if (snap.waiting) await Promise.race([sync(), new Promise((f) => setTimeout(f, 3000))])
+  try { await api('reserve', { lines: cart.map(([pid, qty]) => ({ pid, qty })) }, snap.meta.token, 4000) } catch (e) { if (e.code === 409) { sync(); throw e } }
 }
 const syncSoon = () => { if (!snap.meta) return; clearTimeout(soon); soon = setTimeout(sync, 150) }
 function startSync() {

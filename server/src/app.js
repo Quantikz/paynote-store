@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import Fastify from 'fastify'
 import fastifyStatic from '@fastify/static'
-import { checkBackup, priceOrder, publicProduct, slugOk } from '../../frontend/src/core.js'
+import { canSell, checkBackup, priceOrder, publicProduct, slugOk, tooMany } from '../../frontend/src/core.js'
 import { adminRoutes } from './admin.js'
 import { checkPassword, hashPassword, hashToken, limiter, newToken } from './auth.js'
 import { tx } from './db.js'
@@ -225,6 +225,24 @@ export function buildApp({ pool, dist, mail = null, site = 'http://localhost:808
       const results = await runOps(c, shop, d, req.body.ops)
       if (results.some((r) => !r.error)) await saveShop(c, shop)
       return { results, account: { email: a.email, confirmed: a.confirmed || !mail, plan }, ...(await changes(c, shop, req.body.since)) }
+    })
+  })
+
+  // Keeps a basket's goods for this till while it takes payment. An empty list lets them go. A till that dies lets go after 5 minutes.
+  app.post('/api/reserve', body({ lines: { type: 'array', maxItems: 500, items: { type: 'object', additionalProperties: false, required: ['pid', 'qty'], properties: { pid: str(80), qty: { type: 'number', exclusiveMinimum: 0, maximum: 1e6 } } } } }), async (req) => {
+    const d = notPaused(await device(req)), want = new Map()
+    for (const l of req.body.lines) want.set(l.pid, (want.get(l.pid) ?? 0) + l.qty)
+    return tx(pool, async (c) => {
+      const shop = await lockShop(c, d.shop_id), ids = [...want.keys()] // one till of a shop at a time
+      await c.query('delete from reservations where device_id = $1 or (shop_id = $2 and expires_at < now())', [d.id, shop.id])
+      if (!ids.length) return { ok: true }
+      const taken = new Map((await c.query('select product_id, sum(qty)::float8 as n from reservations where shop_id = $1 and product_id = any($2) group by 1', [shop.id, ids])).rows.map((r) => [r.product_id, r.n]))
+      for (const p of await some(c, shop.id, 'products', 'id = any($2)', [ids])) {
+        const other = taken.get(p.id) ?? 0, free = Math.max(0, Math.round((canSell(p) - other) * 1000) / 1000)
+        if (want.get(p.id) > free) throw bad(409, !other ? tooMany(p) : free ? `Only ${free}${p.unit === 'kg' ? ' kg' : ''} of ${p.name} is free. Another till is selling the rest now.` : `Another till is selling the last ${p.name} now`)
+      }
+      await c.query("insert into reservations (shop_id, device_id, product_id, qty, expires_at) select $1, $2, x.pid, x.qty, now() + interval '5 minutes' from unnest($3::text[], $4::numeric[]) as x(pid, qty)", [shop.id, d.id, ids, [...want.values()]])
+      return { ok: true }
     })
   })
 
