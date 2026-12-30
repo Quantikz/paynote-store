@@ -1,4 +1,5 @@
 import { install, useInstall } from './install.js'
+import { PlanCard } from './Billing.jsx'
 import { applyUpdate, built, check, useUpdate } from './update.js'
 import { useEffect, useState } from 'react'
 import * as c from './core.js'
@@ -191,7 +192,7 @@ export function Staff({ s, me, say }) {
   </>
 }
 
-export function Settings({ s, me, say }) {
+export function Settings({ s, me, say, go }) {
   const { meta } = useStore()
   const [f, setF] = useState(s.shop), [cat, setCat] = useState(''), [file, setFile] = useState(null)
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
@@ -211,6 +212,7 @@ export function Settings({ s, me, say }) {
   }
   return <>
     <Head title="Settings" sub={s.shop.kind} />
+    <PlanCard go={go} />
     {!meta && <Online {...{ s, say }} />}
     <form className="cols" onSubmit={save}><section className="card"><h2>Your shop</h2><Field label="Shop name" id="s1" value={f.name} onChange={set('name')} /><Field label="Address" id="s2" value={f.address} onChange={set('address')} /><Field label="Phone" id="s3" type="tel" value={f.phone} onChange={set('phone')} /><Field label="Tax number (TIN)" id="s4" value={f.tin} onChange={set('tin')} /><Field label="Line at the bottom of receipts" id="s5" value={f.footer} onChange={set('footer')} /></section>
       <section className="card"><h2>Money</h2><Field label="Bank for transfers" id="s6" value={f.bank} onChange={set('bank')} /><Field label="Name on the account" id="s7" value={f.accountName} onChange={set('accountName')} /><Field label="Where customers send transfers" id="s8" inputMode="numeric" value={f.accountNo} onChange={set('accountNo')} hint="Shown at the till when a customer pays by transfer" /><div className="two"><Field label="VAT rate (%)" id="s9" inputMode="decimal" value={f.vatRate} onChange={set('vatRate')} /><Field label="Discount for saved customers (%)" id="s10" inputMode="decimal" value={f.memberPct} onChange={set('memberPct')} /></div><Field label="Daily sales target (₦)" id="s11" inputMode="numeric" value={f.target} onChange={set('target')} /><button className="btn full tall">Save settings</button></section></form>

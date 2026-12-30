@@ -74,3 +74,16 @@ It lists every shop, sends password reset links and blocks or unblocks a shop. I
    ```
 
 Every login needs the account password and a code sent to that email. Several admins go in `ADMIN_EMAIL` with commas between them. Once `ADMIN_URL` is set, `/admin` on the main site sends you there and the admin API answers nowhere else.
+
+## Subscriptions
+
+Each shop pays monthly through Paystack. It stays off, and every shop free, until a Paystack key is set.
+
+1. Put the key in `.env`, then run `docker compose up -d`. Start with the test key (`sk_test_`) and Paystack's test card, then change to the live one (`sk_live_`).
+
+   ```
+   PAYSTACK_SECRET_KEY=sk_live_...
+   ```
+2. `SUBSCRIPTION_PRICE` (5000) and `TRIAL_DAYS` (14) can be changed the same way.
+
+No webhook is needed, so a Paystack account that already serves another site keeps its own webhook. Paynote asks Paystack about each payment itself. Shops that already exist get the full free days from the moment the key is first set. After the due date a shop can sell for 3 more days, then its till waits for payment. Nothing is deleted. In the admin page you can give a shop free days.

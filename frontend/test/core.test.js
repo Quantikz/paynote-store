@@ -89,3 +89,9 @@ test('old backups upgrade, bad ones are refused, CSV is safe', () => {
   assert.throws(() => c.checkBackup({ v: 1 })); const bad = JSON.parse(JSON.stringify(base())); bad.products[0].img = 'https://evil.example/x'; assert.throws(() => c.checkBackup(bad))
   let s = base(); s.staff[0].name = '=HYPERLINK("x")'; s = sell(s, [[s.products[0].id, 1]], [{ m: 'Cash', a: 1500 }]); assert.match(c.salesCsv(s), /"'=HYPERLINK/)
 })
+
+test('a subscription warns, waits a few days, then stops the till', () => {
+  const D = 864e5, p = { until: 100 * D, lock: 103 * D, renew: false }
+  assert.deepEqual([90, 96, 100, 102.9, 103].map((d) => c.planState(p, d * D)), ['ok', 'soon', 'late', 'late', 'off'])
+  assert.equal(c.planState({ ...p, renew: true }, 99 * D), 'ok'); assert.equal(c.planState(null), 'ok'); assert.equal(c.planState(undefined), 'ok')
+})

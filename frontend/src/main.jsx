@@ -11,15 +11,17 @@ import { Shop } from './Shop.jsx'
 import { Install } from './Install.jsx'
 import { apart, deviceName, useInstall } from './install.js'
 import * as O from './Office.jsx'
+import { Gate, Paid, Plan, planLine, useOffer } from './Billing.jsx'
 import { applyUpdate, justUpdated, keepUpdated, useUpdate } from './update.js'
 
-const PAGES = [['today', 'Today', O.Today], ['sales', 'Sales', O.Sales, 'sell'], ['stock', 'Stock', O.Stock], ['deliveries', 'Deliveries', O.Deliveries, 'receive'], ['customers', 'Customers', O.Customers, 'customers'], ['cashup', 'Cash-up', O.CashUp, 'cashup'], ['staff', 'Staff', O.Staff, 'staff'], ['settings', 'Settings', O.Settings, 'staff']]
+const PAGES = [['today', 'Today', O.Today], ['sales', 'Sales', O.Sales, 'sell'], ['stock', 'Stock', O.Stock], ['deliveries', 'Deliveries', O.Deliveries, 'receive'], ['customers', 'Customers', O.Customers, 'customers'], ['cashup', 'Cash-up', O.CashUp, 'cashup'], ['staff', 'Staff', O.Staff, 'staff'], ['settings', 'Settings', O.Settings, 'staff'], ['plan', '', Plan, 'staff']]
 const useHash = () => { const [h, set] = useState(location.hash.slice(1)); useEffect(() => { const f = () => set(location.hash.slice(1)); addEventListener('hashchange', f); return () => removeEventListener('hashchange', f) }, []); return h }
 
 function Setup({ say, start, onNew }) {
   const [at, setAt] = useState(start), [own, setOwn] = useState(true) // own: with an account
   const [f, setF] = useState({ email: '', password: '', shopName: '', kind: 'Supermarket', name: '', pin: '', pin2: '' }), [busy, setBusy] = useState(false), [err, setErr] = useState(''), [cut, setCut] = useState(false)
-  const { installed } = useInstall()
+  const { installed } = useInstall(), offer = useOffer()
+  const price = offer && <p>Free for {offer.trial} days, then <b>{c.naira(offer.price)} a month</b> for each shop.</p>
   const put = (k) => (v) => setF({ ...f, [k]: v }), set = (k) => (e) => setF({ ...f, [k]: k.startsWith('pin') ? e.target.value.replace(/\D/g, '') : e.target.value })
   const to = (x) => { setErr(''); setCut(false); setAt(x); scrollTo(0, 0) }
   const steps = own ? ['account', 'shop', 'owner', 'shelves'] : ['shop', 'owner', 'shelves'], n = steps.indexOf(at)
@@ -47,12 +49,12 @@ function Setup({ say, start, onNew }) {
   return <div className="setup"><Liquid level={0.32 + Math.max(0, n) * 0.05} h={60} /><form onSubmit={next}>
     <p className="brand"><Logo />Paynote</p>
     {n >= 0 && <p className="stepof">Step {n + 1} of {steps.length}</p>}
-    {at === 'welcome' && <><h1>The till for your shop</h1><p>Sell, track stock, give receipts and cash up. It works with no internet.</p>
+    {at === 'welcome' && <><h1>The till for your shop</h1><p>Sell, track stock, give receipts and cash up. It works with no internet.</p>{price}
       <button type="button" className="btn full tall" onClick={() => { setOwn(true); to('account') }}>Create account</button><button type="button" className="btn white full tall" onClick={() => to('login')}>Log in</button>
       <button type="button" className="plain" onClick={() => { setOwn(false); to('shop') }}>Try it without an account</button>
       {!installed && <a className="plain" href="/install">{apart ? 'Install the app first, then set up inside it' : 'Install Paynote on this device'}</a>}</>}
-    {at === 'account' && <><h1>Create your account</h1><p>It keeps your shop safe and lets you open it on any phone or computer.</p><Field label="Email" id="re" type="email" autoComplete="email" value={f.email} onChange={set('email')} required /><Password id="rp" fresh value={f.password} onChange={put('password')} hint="10 characters or more" />{oops}<button className="btn full tall">Continue</button><button type="button" className="plain" onClick={() => to('login')}>I already have an account</button></>}
-    {at === 'shop' && <><h1>Your shop</h1>{!own && <p>Without an account, this shop stays on this device only. If the device is lost, so is the shop. You can create an account later.</p>}<Field label="Shop name" id="u1" value={f.shopName} onChange={set('shopName')} required maxLength={60} /><div className="kinds" role="group" aria-label="Kind of shop">{Object.keys(c.KINDS).map((k) => <button type="button" key={k} aria-pressed={f.kind === k} onClick={() => setF({ ...f, kind: k })}>{k}</button>)}</div>{oops}<button className="btn full tall">Continue</button></>}
+    {at === 'account' && <><h1>Create your account</h1><p>It keeps your shop safe and lets you open it on any phone or computer.</p>{price}<Field label="Email" id="re" type="email" autoComplete="email" value={f.email} onChange={set('email')} required /><Password id="rp" fresh value={f.password} onChange={put('password')} hint="10 characters or more" />{oops}<button className="btn full tall">Continue</button><button type="button" className="plain" onClick={() => to('login')}>I already have an account</button></>}
+    {at === 'shop' && <><h1>Your shop</h1>{!own && <p>Without an account, this shop stays on this device only. If the device is lost, so is the shop. {offer ? `You can sell for ${offer.trial} days this way, then you need an account.` : 'You can create an account later.'}</p>}<Field label="Shop name" id="u1" value={f.shopName} onChange={set('shopName')} required maxLength={60} /><div className="kinds" role="group" aria-label="Kind of shop">{Object.keys(c.KINDS).map((k) => <button type="button" key={k} aria-pressed={f.kind === k} onClick={() => setF({ ...f, kind: k })}>{k}</button>)}</div>{oops}<button className="btn full tall">Continue</button></>}
     {at === 'owner' && <><h1>Who owns {f.shopName}?</h1><p>The PIN opens the till every day, so choose one your staff do not know.{own ? '' : ' Write it down. Without an account, a lost PIN cannot be replaced.'}</p><Field label="Your name" id="u2" value={f.name} onChange={set('name')} required maxLength={40} /><div className="two"><Field label="PIN, 4 digits" id="u3" type="password" inputMode="numeric" maxLength={4} autoComplete="off" value={f.pin} onChange={set('pin')} /><Field label="PIN again" id="u4" type="password" inputMode="numeric" maxLength={4} autoComplete="off" value={f.pin2} onChange={set('pin2')} /></div>{oops}<button className="btn full tall">Continue</button></>}
     {at === 'shelves' && <><h1>What is on your shelves?</h1><p>Sample fruit and vegetables let you try everything first. You can remove them later.</p>{oops}{cut && <button type="button" className="btn yellow full tall" disabled={busy} onClick={() => finish(true, false)}>Start now, create the account later</button>}<button type="button" className="btn full tall" disabled={busy} onClick={() => finish(true)}>{busy ? 'Opening your shop…' : 'Try it with samples'}</button><button type="button" className="btn white full tall" disabled={busy} onClick={() => finish(false)}>Start with an empty shop</button></>}
     {n >= 0 && <button type="button" className="btn white full hold" disabled={busy} onClick={() => to(steps[n - 1] ?? 'welcome')}>Back</button>}
@@ -123,7 +125,7 @@ function Lock({ s, onIn, say, online }) {
 function App({ start }) {
   const { shop: s, ready, meta, waiting, online } = useStore(), hash = useHash()
   const [meId, setMe] = useState(null), [ask, setAsk] = useState(null), [msg, setMsg] = useState(''), [bad, setBad] = useState(''), [greet, setGreet] = useState(false)
-  const toast = useRef(null), timer = useRef(0), newer = useUpdate()
+  const toast = useRef(null), timer = useRef(0), newer = useUpdate(), offer = useOffer()
   useEffect(() => { if (justUpdated()) say('Paynote is up to date') }, [])
   useEffect(() => { load().catch(() => setBad('Paynote could not open its storage. Private browsing blocks it, so open paynote.site in a normal window.')) }, [])
   useEffect(() => { listenForProblems((l) => say(l.length > 1 ? `${l.length} changes were refused. ${l[0]}` : `The server refused a change. ${l[0]}`)) }, [])
@@ -161,11 +163,14 @@ function App({ start }) {
     const allowed = PAGES.filter((p) => !p[3] || c.can(me.role, p[3]) !== 'no')
     const page = allowed.find((p) => p[0] === hash)
     const Page = page?.[2]
-    const props = { s, me, say, approve, go, lock: () => setMe(null) }
-    view = Page ? <div className="office"><nav aria-label="Office"><b><Logo />Paynote</b><button className="open" onClick={() => go('')}>Till</button>{allowed.map(([k, t]) => <button key={k} aria-current={k === hash ? 'page' : undefined} ref={k === hash ? (n) => { const v = n?.parentNode; if (v && v.scrollWidth > v.clientWidth) v.scrollLeft = n.offsetLeft - v.clientWidth / 2 + n.offsetWidth / 2 } : null} onClick={() => go(k)}>{t}</button>)}<button onClick={() => setMe(null)}>Lock</button></nav><main><Page {...props} /></main></div> : <Till {...props} />
+    const props = { s, me, say, approve, go, lock: () => setMe(null) }, owner = c.can(me.role, 'staff') === 'yes'
+    // Without an account a shop can be tried for the free days, counted from when this device first saw the price.
+    const shut = meta ? c.planState(meta.plan) === 'off' : !!offer && Date.now() > offer.since + offer.trial * 864e5
+    view = Page ? <div className="office"><nav aria-label="Office"><b><Logo />Paynote</b><button className="open" onClick={() => go('')}>Till</button>{allowed.filter((x) => x[1]).map(([k, t]) => <button key={k} aria-current={k === hash ? 'page' : undefined} ref={k === hash ? (n) => { const v = n?.parentNode; if (v && v.scrollWidth > v.clientWidth) v.scrollLeft = n.offsetLeft - v.clientWidth / 2 + n.offsetWidth / 2 } : null} onClick={() => go(k)}>{t}</button>)}<button onClick={() => setMe(null)}>Lock</button></nav><main><Page {...props} /></main></div> : shut ? <Gate {...props} owner={owner} offer={offer} /> : <Till {...props} />
   }
   const net = meta && me && (meta.removed ? 'This device was removed from the shop' : meta.paused ? 'This shop is blocked. Contact Paynote. Sales stay saved on this device.' : online === false ? (waiting ? `Offline, ${waiting} to send` : 'Offline, selling still works') : '')
-  return <>{net ? <p className="net" role="status">{net}</p> : newer && me && <button className="net newer" onClick={applyUpdate}>New version ready. <u>Update now</u></button>}{view}{ask && <Sheet title="Manager PIN" onClose={() => setAsk(null)}><p>{ask.title}. A manager or owner types their PIN to allow it.</p><PinPad people={ask.people} onOk={(p) => { setAsk(null); ask.then(p) }} /></Sheet>}<div ref={toast} popover="manual" className="toast" role="status">{msg}</div></>
+  const due = meta && me && hash !== 'plan' && ['soon', 'late'].includes(c.planState(meta.plan)) && c.can(me.role, 'staff') === 'yes' && planLine(meta.plan)
+  return <>{net ? <p className="net" role="status">{net}</p> : newer && me && <button className="net newer" onClick={applyUpdate}>New version ready. <u>Update now</u></button>}{!net && !(newer && me) && due && <button className="net newer" onClick={() => go('plan')}>{due} <u>Pay</u></button>}{view}{ask && <Sheet title="Manager PIN" onClose={() => setAsk(null)}><p>{ask.title}. A manager or owner types their PIN to allow it.</p><PinPad people={ask.people} onOk={(p) => { setAsk(null); ask.then(p) }} /></Sheet>}<div ref={toast} popover="manual" className="toast" role="status">{msg}</div></>
 }
 const slug = /^\/([a-z0-9-]+)\/?$/i.exec(location.pathname)?.[1].toLowerCase()
 const Admin = lazy(() => import('./Admin.jsx'))
@@ -175,4 +180,4 @@ if (START[slug]) history.replaceState(null, '', '/' + location.hash)
 const token = /^#reset-([\w-]{43})$/.exec(location.hash)?.[1]
 addEventListener('hashchange', () => { if (/^#reset-/.test(location.hash)) location.reload() })
 keepUpdated()
-createRoot(document.getElementById('root')).render(slug === 'admin' || onAdmin ? <Suspense><Admin /></Suspense> : slug === 'install' ? <Install /> : slug && !START[slug] ? <Shop slug={slug} /> : token ? <Reset token={token} /> : <App start={START[slug] ?? 'welcome'} />)
+createRoot(document.getElementById('root')).render(slug === 'admin' || onAdmin ? <Suspense><Admin /></Suspense> : slug === 'install' ? <Install /> : slug === 'paid' ? <Paid /> : slug && !START[slug] ? <Shop slug={slug} /> : token ? <Reset token={token} /> : <App start={START[slug] ?? 'welcome'} />)

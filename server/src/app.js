@@ -14,7 +14,7 @@ const creds = { email: { ...str(200), pattern: '^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$' 
 const body = (properties, required = Object.keys(properties)) => ({ schema: { body: { type: 'object', additionalProperties: false, properties, required } } })
 const UUID = '^[0-9a-f-]{36}$'
 
-export function buildApp({ pool, dist, mail = null, site = 'http://localhost:8080', trustProxy = false, logger = false, admins = [], adminUrl = '' }) {
+export function buildApp({ pool, dist, mail = null, site = 'http://localhost:8080', trustProxy = false, logger = false, admins = [], adminUrl = '', billing = null }) {
   const app = Fastify({ routerOptions: { maxParamLength: 100, ignoreTrailingSlash: true }, trustProxy, logger, bodyLimit: 1024 * 1024 * 4 })
   const codeSend = limiter(5, 60 * 60e3), byEmail = limiter(10, 15 * 60e3), byIp = limiter(40, 15 * 60e3), signups = limiter(10, 60 * 60e3), resetEmail = limiter(3, 60 * 60e3), resetIp = limiter(15, 60 * 60e3), orderIp = limiter(12, 60 * 60e3), orderShop = limiter(300, 60 * 60e3)
   const headers = JSON.parse(readFileSync(new URL('../../frontend/vercel.json', import.meta.url))).headers[0].headers
@@ -79,7 +79,7 @@ export function buildApp({ pool, dist, mail = null, site = 'http://localhost:808
   }
   const accountOf = async (d) => (await pool.query('select a.id, a.email, a.confirmed_at is not null as confirmed from accounts a join shops s on s.account_id = a.id where s.id = $1', [d.shop_id])).rows[0]
 
-  app.get('/api/health', async () => { await pool.query('select 1'); return { ok: true, app: 'paynote', email: !!mail } })
+  app.get('/api/health', async () => { await pool.query('select 1'); return { ok: true, app: 'paynote', email: !!mail, plan: billing && { price: billing.price, trial: billing.trial } } })
 
   // Puts the shop on this device online. With an email that already has an account, it adds another shop to it.
   app.post('/api/signup', { ...body({ ...creds, device: str(60), state: { type: 'object' } }), bodyLimit: 1024 * 1024 * 60 }, async (req) => {
@@ -101,6 +101,7 @@ export function buildApp({ pool, dist, mail = null, site = 'http://localhost:808
         const shop = await lockShop(c, id)
         await importShop(c, shop, state)
         await saveShop(c, shop)
+        if (billing) await billing.open(c, id)
         const d = await addDevice(c, id, req.body.device)
         await c.query('update shops set next_till = $2 where id = $1', [id, Math.max(top, d.till) + 1])
         const confirmed = !mail || (await c.query('select confirmed_at is not null as ok from accounts where id = $1', [account])).rows[0].ok
@@ -218,12 +219,12 @@ export function buildApp({ pool, dist, mail = null, site = 'http://localhost:808
   })
 
   app.post('/api/sync', { ...body({ since: { type: 'integer', minimum: 0 }, ops: { type: 'array', maxItems: 100, items: { type: 'object' } } }), bodyLimit: 1024 * 1024 * 25 }, async (req) => {
-    const d = notPaused(await device(req)), a = await accountOf(d)
+    const d = notPaused(await device(req)), a = await accountOf(d), plan = billing && await billing.state(d.shop_id)
     return tx(pool, async (c) => {
       const shop = await lockShop(c, d.shop_id)
       const results = await runOps(c, shop, d, req.body.ops)
       if (results.some((r) => !r.error)) await saveShop(c, shop)
-      return { results, account: { email: a.email, confirmed: a.confirmed || !mail }, ...(await changes(c, shop, req.body.since)) }
+      return { results, account: { email: a.email, confirmed: a.confirmed || !mail, plan }, ...(await changes(c, shop, req.body.since)) }
     })
   })
 
@@ -262,8 +263,8 @@ export function buildApp({ pool, dist, mail = null, site = 'http://localhost:808
     return { slug: req.body.slug, on: req.body.on }
   })
   const openShop = async (slug) => {
-    const s = slugOk(slug) && (await pool.query('select id, data from shops where slug = $1 and link_on and blocked_at is null', [slug])).rows[0]
-    if (!s) throw bad(404, 'This shop link is not open')
+    const s = slugOk(slug) && (await pool.query('select id, data, paid_until from shops where slug = $1 and link_on and blocked_at is null', [slug])).rows[0]
+    if (!s || (billing && billing.view(s)?.lock < Date.now())) throw bad(404, 'This shop link is not open')
     return s
   }
   app.get('/api/s/:slug', async (req) => {
@@ -316,7 +317,30 @@ export function buildApp({ pool, dist, mail = null, site = 'http://localhost:808
     return shown(o)
   })
 
-  adminRoutes(app, { pool, emails: admins, mail, later, signIn, sendReset, codeSend, bad, body, creds, UUID })
+  // ---- subscription ----
+  const wants = () => { if (!billing) throw bad(404, 'Subscriptions are not turned on') }
+  const plan = async (d) => ({ plan: await billing.state(d.shop_id), history: await billing.history(d.shop_id) })
+  app.get('/api/plan', async (req) => { wants(); return plan(await device(req)) })
+  // A shop that is behind can still log in and pay. Only a shop blocked by an admin cannot.
+  app.post('/api/plan/pay', body({ renew: { type: 'boolean' } }), async (req) => {
+    wants()
+    const d = notPaused(await device(req)), a = await accountOf(d), s = (await pool.query('select id, name from shops where id = $1', [d.shop_id])).rows[0]
+    try { return { url: await billing.pay(s, a.email, req.body.renew) } } catch (e) { if (e.friendly) throw e; req.log.error(e); throw bad(502, 'Paystack is not answering. Try again in a few minutes.') }
+  })
+  app.post('/api/plan/check', async (req) => { wants(); const d = await device(req); await billing.recent(d.shop_id).catch((e) => req.log.error(e)); return plan(d) })
+  app.post('/api/plan/stop', async (req) => { wants(); const d = await device(req); await billing.stop(d.shop_id); return plan(d) })
+  // The page Paystack returns to. It may open in another browser than the till, so it knows only the payment's own reference.
+  app.get('/api/paid/:reference', async (req) => {
+    wants()
+    if (!/^pn-[0-9a-f]{24}$/.test(req.params.reference)) throw bad(404, 'That payment was not found')
+    if (byIp.blocked('paid' + req.ip)) throw bad(429, 'Too many tries. Wait 15 minutes, then try again.')
+    byIp.hit('paid' + req.ip)
+    const status = await billing.settle(req.params.reference).catch((e) => { req.log.error(e); return 'pending' })
+    if (!status) throw bad(404, 'That payment was not found')
+    return { status }
+  })
+
+  adminRoutes(app, { billing, pool, emails: admins, mail, later, signIn, sendReset, codeSend, bad, body, creds, UUID })
 
   if (dist && existsSync(dist)) app.register(fastifyStatic, { root: dist, setHeaders: (rep, p) => rep.header('Cache-Control', p.includes('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache') })
   if (dist && existsSync(dist)) app.get('/:slug(^[A-Za-z0-9-]+$)', (req, rep) => rep.header('Cache-Control', 'no-cache').sendFile('index.html'))

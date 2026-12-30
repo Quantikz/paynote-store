@@ -18,6 +18,9 @@ services:
       MAIL_FROM: "${MAIL_FROM:-Paynote <no-reply@paynote.site>}"
       ADMIN_EMAIL: "${ADMIN_EMAIL:-}"
       ADMIN_URL: "${ADMIN_URL:-}"
+      PAYSTACK_SECRET_KEY: "${PAYSTACK_SECRET_KEY:-}"
+      SUBSCRIPTION_PRICE: "${SUBSCRIPTION_PRICE:-5000}"
+      TRIAL_DAYS: "${TRIAL_DAYS:-14}"
       # The reverse proxy reaches the app through Docker's private network
       TRUST_PROXY: "127.0.0.1,172.16.0.0/12"
     # Only this server can reach the port. The proxy in front of it handles HTTPS.

@@ -2,7 +2,7 @@
 import { randomInt } from 'node:crypto'
 import { hashToken, newToken } from './auth.js'
 
-export function adminRoutes(app, { pool, emails, mail, later, signIn, sendReset, codeSend, bad, body, creds, UUID }) {
+export function adminRoutes(app, { billing, pool, emails, mail, later, signIn, sendReset, codeSend, bad, body, creds, UUID }) {
   const isAdmin = (a) => a.confirmed && emails.includes(a.email)
 
   app.post('/api/admin/login', body(creds), async (req) => {
@@ -44,7 +44,7 @@ export function adminRoutes(app, { pool, emails, mail, later, signIn, sendReset,
   app.get('/api/admin/shops', async (req) => {
     await admin(req)
     const month = Date.now() - 30 * 864e5
-    const rows = (await pool.query(`select s.id, s.name, s.data->>'kind' as kind, a.email, a.confirmed_at is not null as confirmed, s.created_at, s.blocked_at, s.blocked_why, s.slug, s.link_on,
+    const rows = (await pool.query(`select s.id, s.name, s.data->>'kind' as kind, a.email, a.confirmed_at is not null as confirmed, s.created_at, s.paid_until, s.renew, exists (select 1 from payments y where y.shop_id = s.id and y.status = 'paid') as has_paid, s.blocked_at, s.blocked_why, s.slug, s.link_on,
         d.seen, d.n::int as devices, (select count(*)::int from products p where p.shop_id = s.id and not p.deleted) as products,
         (select count(*)::int from sales x where x.shop_id = s.id and not x.deleted and x.at_ms > $1) as sales
       from shops s join accounts a on a.id = s.account_id
@@ -52,9 +52,10 @@ export function adminRoutes(app, { pool, emails, mail, later, signIn, sendReset,
       order by s.created_at desc limit 1000`, [month])).rows
     const total = (await pool.query('select count(*)::int as n from shops')).rows[0].n
     const log = (await pool.query('select id, at, admin, shop, what from admin_log order by id desc limit 30')).rows
+    const income = billing && (await pool.query("select coalesce(sum(amount), 0)::int as n from payments where status = 'paid' and paid_at >= date_trunc('month', now() at time zone 'Africa/Lagos') at time zone 'Africa/Lagos'")).rows[0].n
     return {
-      total, log: log.map((x) => ({ ...x, id: String(x.id), at: +x.at })),
-      shops: rows.map((x) => ({ id: x.id, name: x.name, kind: x.kind, email: x.email, confirmed: x.confirmed, since: +x.created_at, seen: x.seen && +x.seen, devices: x.devices, products: x.products, sales: x.sales, link: x.link_on ? x.slug : null, paused: x.blocked_at && +x.blocked_at, why: x.blocked_why })),
+      income, total, log: log.map((x) => ({ ...x, id: String(x.id), at: +x.at })),
+      shops: rows.map((x) => ({ id: x.id, name: x.name, kind: x.kind, email: x.email, confirmed: x.confirmed, since: +x.created_at, seen: x.seen && +x.seen, devices: x.devices, products: x.products, sales: x.sales, link: x.link_on ? x.slug : null, paused: x.blocked_at && +x.blocked_at, why: x.blocked_why, plan: billing && billing.view(x) })),
     }
   })
   const shopOf = async (id) => {
@@ -71,6 +72,13 @@ export function adminRoutes(app, { pool, emails, mail, later, signIn, sendReset,
     if (!mail) throw bad(503, 'Emails are not set up')
     await sendReset(s.email)
     await note(who, s, 'Sent a password reset link')
+    return { ok: true }
+  })
+  app.post('/api/admin/give', body({ ...one, days: { type: 'integer', minimum: 1, maximum: 366 } }), async (req) => {
+    const who = await admin(req), s = await shopOf(req.body.shop)
+    if (!billing) throw bad(404, 'Subscriptions are not turned on')
+    await billing.give(s.id, req.body.days)
+    await note(who, s, `Gave ${req.body.days} free days`)
     return { ok: true }
   })
   app.post('/api/admin/pause', body({ ...one, on: { type: 'boolean' }, why: { type: 'string', maxLength: 200 } }), async (req) => {

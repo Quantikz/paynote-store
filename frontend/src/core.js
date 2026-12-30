@@ -426,7 +426,9 @@ export function receiptText(shop, x) {
 // ---- the shop's customer link ----
 const SLUG = /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/
 // A shop's link sits right after the site name, so words the site may need itself are kept back.
-const KEPT = new Set('about account accounts admin api app apps assets auth billing blog careers contact dashboard display docs download downloads faq features help home images index install invoice invoices jobs legal login logout market media new news office official order orders partners pay payment payments paynote press pricing privacy products register reset sales search security settings shop shops signin signup static status store stores support team terms test till tills verify welcome www'.split(' '))
+const KEPT = new Set('about account accounts admin api app apps assets auth billing blog careers contact dashboard display docs download downloads faq features help home images index install invoice invoices jobs legal login logout market media new news office official order orders paid partners pay payment payments paynote press pricing privacy products register reset sales search security settings shop shops signin signup static status store stores support team terms test till tills verify welcome www'.split(' '))
+// ok, soon (5 days left and nothing set to pay it), late (due but still selling) or off (the till waits for payment).
+export const planState = (p, now = Date.now()) => (!p ? 'ok' : now >= p.lock ? 'off' : now >= p.until ? 'late' : !p.renew && p.until - now < 5 * 864e5 ? 'soon' : 'ok')
 export const slugOk = (v) => typeof v === 'string' && SLUG.test(v) && !KEPT.has(v)
 const tidy = (name) => name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '')
 export const slugFor = (name) => { const v = tidy(name); return slugOk(v) ? v : tidy(`${v.slice(0, 34) || 'my'}-shop`) }

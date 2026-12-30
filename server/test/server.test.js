@@ -138,7 +138,7 @@ test('an email is confirmed only with the code, on the shop\'s own till', async 
   assert.match((await post('/api/email/confirm', { code: first }, T.token)).error, /too many/)
   assert.equal((await post('/api/email/change', { email, password: 'not the one', next: 'right@example.com' }, T.token)).code, 401); assert.equal((await post('/api/email/change', { email, password: PW, next: 'ada@example.com' }, T.token)).code, 409)
   assert.equal((await post('/api/email/change', { email, password: PW, next: 'Right@Example.com' }, T.token)).email, 'right@example.com'); assert.equal(sent.at(-1).to, 'right@example.com')
-  assert.equal((await post('/api/email/confirm', { code: code() }, T.token)).code, 200); assert.deepEqual(await acct(), { email: 'right@example.com', confirmed: true }); assert.equal((await post('/api/email/send', {}, T.token)).code, 409)
+  assert.equal((await post('/api/email/confirm', { code: code() }, T.token)).code, 200); assert.deepEqual(await acct(), { email: 'right@example.com', confirmed: true, plan: null }); assert.equal((await post('/api/email/send', {}, T.token)).code, 409)
   await post('/api/email/change', { email: 'right@example.com', password: PW, next: 'third@example.com' }, T.token); assert.ok(sent.some((m) => m.to === 'right@example.com' && /was changed/.test(m.subject))); assert.equal((await acct()).confirmed, false)
 })
 test('only a listed, confirmed admin with the emailed code gets in, and blocking a shop loses nothing', async () => {
