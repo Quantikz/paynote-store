@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as c from './core.js'
 import { act, claim, recall, remember, useStore } from './store.js'
-import { Field, I, Icon, Keypad, Liquid, Photo, Scanner, Sheet, Stepper, Tabs, Logo } from './ui.jsx'
+import { Field, I, Icon, Keypad, Liquid, Photo, Scanner, Sheet, Stepper, Tabs, Logo, Money } from './ui.jsx'
+import { coins, jelly, slosh, splash, toss } from './motion.js'
 import { Receipt } from './Receipt.jsx'
 
 const empty = { cart: [], customerId: null, discount: 0 }
@@ -16,7 +17,6 @@ export function Till({ s, me, say, approve, go, lock }) {
   const [sure, setSure] = useState('')
   const [ui, setUi] = useState('') // orders, scan, pay, held, customer, discount
   const [basket, setBasket] = useState(false)
-  const [flies, setFlies] = useState([])
   const [asking, setAsking] = useState(false)
   const side = useRef(null)
   const search = useRef(null)
@@ -45,11 +45,9 @@ export function Till({ s, me, say, approve, go, lock }) {
   const bump = (p, d) => setQty(p, (n) => (n ? n + d * c.step(p) : Math.max(0, d)))
   const add = (p, e) => {
     if (!bump(p, 1)) return
-    const from = e?.currentTarget?.getBoundingClientRect(), to = side.current?.getBoundingClientRect()
-    if (!from || !p.img || !to?.width || matchMedia('(prefers-reduced-motion: reduce)').matches) return
-    const f = { k: Math.random(), img: p.img, x: from.left + from.width / 2 - 55, y: from.top + 10 }
-    f.dx = to.left + 20 - f.x; f.dy = Math.max(to.top, 0) + 40 - f.y
-    setFlies((l) => [...l.slice(-5), f]); setTimeout(() => setFlies((l) => l.filter((x) => x.k !== f.k)), 620)
+    const tile = e?.currentTarget; slosh(tile?.querySelector('.liquid svg'))
+    const from = (tile?.querySelector('img') ?? tile)?.getBoundingClientRect(), to = side.current
+    toss(p.img, from, to?.getBoundingClientRect(), () => jelly(to?.querySelector('.paybtn') ?? to))
   }
   const bring = (o) => {
     if (cart.length) return say('Hold or finish the current sale first')
@@ -126,9 +124,8 @@ export function Till({ s, me, say, approve, go, lock }) {
         {!found.length && <div className="blank"><h2>{s.products.length ? 'No product matches that' : 'Your shelves are empty'}</h2><p>{s.products.length ? 'Check the spelling, or add it in Stock.' : 'Add your first product, then sell it here.'}</p>{c.can(me.role, 'products') === 'yes' && <button className="btn" onClick={() => go('stock')}>Open stock</button>}</div>}
       </main>
       <aside className="side" ref={side} aria-label="Current sale">{basketView}</aside>
-      <button className="mini" ref={(n) => { if (n?.offsetWidth) side.current = n }} onClick={() => setBasket(true)}><span>{cart.length ? `${cart.length} product${cart.length > 1 ? 's' : ''}` : 'Empty basket'}</span><strong>{c.naira(t.total)}</strong></button>
+      <button className="mini" ref={(n) => { if (n?.offsetWidth) side.current = n }} onClick={() => setBasket(true)}><span>{cart.length ? `${cart.length} product${cart.length > 1 ? 's' : ''}` : 'Empty basket'}</span><strong><Money v={t.total} /></strong></button>
 
-      {flies.map((f) => <span key={f.k} aria-hidden="true" className="fx" style={{ '--dx': f.dx + 'px', left: f.x, top: f.y }}><img className="fy" src={f.img} alt="" style={{ '--dy': f.dy + 'px' }} /></span>)}
       {basket && <Sheet title="Basket" onClose={() => setBasket(false)}><div className="in-sheet">{basketView}</div></Sheet>}
       {ui === 'scan' && <Scanner onClose={() => setUi('')} onCode={(v) => { code(v); setUi('') }} />}
       {ui === 'orders' && <Sheet title="Orders from customers" onClose={() => setUi('')}>
@@ -153,6 +150,12 @@ export function Till({ s, me, say, approve, go, lock }) {
   )
 }
 
+function Tick() {
+  const ref = useRef(null)
+  useEffect(() => { const t = setTimeout(() => { const r = ref.current?.getBoundingClientRect(); if (r) splash(r.left + r.width / 2, r.top + r.height / 2, ['#ffc91f', '#14181a', '#8fd0ec', '#ff9f8f'], 16, 1.5) }, 260); return () => clearTimeout(t) }, [])
+  return <span className="tick" ref={ref}><Icon d={I.check} s={42} /></span>
+}
+
 function Basket({ till, sale, setSale, cart, t, customer, bump, setQty, setUi, hold, asking, onPay, s }) {
   const none = !cart.length, over = cart.some(([id, n]) => n > c.canSell(s.products.find((x) => x.id === id))), order = s.orders.find((o) => o.id === sale.orderId)
   return (
@@ -163,14 +166,14 @@ function Basket({ till, sale, setSale, cart, t, customer, bump, setQty, setUi, h
         {none && <div className="blank"><h2>Ready for the next customer</h2><p>Scan an item or tap a product.</p></div>}
         {cart.map(([id, n]) => {
           const p = s.products.find((x) => x.id === id)
-          return <div className="line" key={id}><Photo p={p} /><span className="g"><b>{p.name}</b><small>{c.naira(c.lineTotal(p.price, n))}</small>{n > c.canSell(p) && <small className="warn" role="alert">{c.tooMany(p)}</small>}</span><Stepper name={p.name} value={p.unit === 'kg' ? <input className="qty" aria-label={`Kilos of ${p.name}`} inputMode="decimal" defaultValue={n} key={n} onBlur={(e) => { const v = c.qtyOf(e.target.value); if (v !== n) setQty(p, () => v); e.target.value = Math.min(v, c.canSell(p)) || n }} onKeyDown={(e) => e.key === 'Enter' && e.target.blur()} /> : n} onDec={() => bump(p, -1)} onInc={() => bump(p, 1)} /></div>
+          return <div className="line" key={id}><Photo p={p} /><span className="g"><b>{p.name}</b><small><Money v={c.lineTotal(p.price, n)} /></small>{n > c.canSell(p) && <small className="warn" role="alert">{c.tooMany(p)}</small>}</span><Stepper name={p.name} value={p.unit === 'kg' ? <input className="qty" aria-label={`Kilos of ${p.name}`} inputMode="decimal" defaultValue={n} key={n} onBlur={(e) => { const v = c.qtyOf(e.target.value); if (v !== n) setQty(p, () => v); e.target.value = Math.min(v, c.canSell(p)) || n }} onKeyDown={(e) => e.key === 'Enter' && e.target.blur()} /> : n} onDec={() => bump(p, -1)} onInc={() => bump(p, 1)} /></div>
         })}
       </div>
       <footer>
         {t.disc > 0 && <><p><span>Subtotal</span><b>{c.naira(t.sub)}</b></p><p><span>Discount</span><b>{c.naira(-t.disc)}</b></p></>}
         {t.vat > 0 && <p className="soft"><span>VAT included</span><span>{c.naira(t.vat)}</span></p>}
         <div className="trio"><button className="btn grey" disabled={none} onClick={hold}>Hold</button><button className="btn grey" disabled={none} onClick={() => (sale.discount ? setSale((x) => ({ ...x, discount: 0, boss: null })) : setUi('discount'))}>{sale.discount ? 'No discount' : 'Discount'}</button><button className="btn grey" disabled={none} onClick={() => setSale(empty)}>Clear</button></div>
-        <button className="paybtn" disabled={none || over || asking} onClick={onPay}><span>{over ? 'Not enough stock' : asking ? 'Checking stock…' : 'Take payment'}</span><strong>{c.naira(t.total)}</strong></button>
+        <button className="paybtn" disabled={none || over || asking} onClick={onPay}><span>{over ? 'Not enough stock' : asking ? 'Checking stock…' : 'Take payment'}</span><strong><Money v={t.total} /></strong></button>
       </footer>
     </div>
   )
@@ -201,7 +204,13 @@ function Pay({ s, me, say, cart, sale, t, customer, till, onClose, onDone }) {
   const [entry, setEntry] = useState('')
   const [pays, setPays] = useState([])
   const [done, setDone] = useState(null)
-  const saving = useRef(false), sold = useRef(false)
+  const saving = useRef(false), sold = useRef(false), tank = useRef(null)
+  // Money pours from the button into the tank. Credit is a promise, so no coins.
+  const show = (from, all) => {
+    if (m === 'Credit' || !total) return
+    // after the next paint, because the sheet changes height when the sale is done
+    requestAnimationFrame(() => requestAnimationFrame(() => { const n = tank.current; if (n) coins(from, n.getBoundingClientRect(), all ? 9 : 5, () => slosh(n, 0.7)) }))
+  }
   // The goods stay kept while this is open. Leaving without a sale lets the other tills have them again.
   useEffect(() => {
     const t = setInterval(() => { if (!sold.current) claim(cart).catch(() => {}) }, 2 * 60e3)
@@ -213,11 +222,12 @@ function Pay({ s, me, say, cart, sale, t, customer, till, onClose, onDone }) {
   const notes = [...new Set([500, 1000, 5000, 10000].map((r) => Math.ceil(left / r) * r))].filter((v) => v > left).slice(0, 3)
   const wave = done ? 1 : total ? (Math.min(total, paid + given) / total) * 0.62 : 0
 
-  async function take() {
+  async function take(e) {
     if (saving.current) return
+    const from = e.currentTarget.getBoundingClientRect()
     const amount = m === 'Cash' ? given || left : c.whole(entry) || left
     const next = total === 0 ? [] : c.addPay(pays, m, amount, total)
-    if (c.paidSum(next) < total) { setPays(next); setEntry(''); return }
+    if (c.paidSum(next) < total) { show(from); setPays(next); setEntry(''); return }
     saving.current = true
     try {
       sold.current = true
@@ -227,7 +237,7 @@ function Pay({ s, me, say, cart, sale, t, customer, till, onClose, onDone }) {
         return d
       }, { by: me.id, ok: sale.discount && sale.boss !== me.id ? sale.boss : null })
       const saved = { ...op.data, id: op.id, at: op.at, till: op.till, staff: me.name }
-      setPays(next); setDone(saved); onDone()
+      setPays(next); setDone(saved); onDone(); show(from, true)
     } catch (e) { sold.current = false; say(e.message) }
     saving.current = false
   }
@@ -236,10 +246,10 @@ function Pay({ s, me, say, cart, sale, t, customer, till, onClose, onDone }) {
   return (
     <Sheet title={done ? 'Sale complete' : 'How are they paying?'} onClose={onClose} wide>
       <div className="pay">
-        <section className="tank"><Liquid level={wave} h={34} />
-          <div><span>{done ? (done.change ? 'Change to give back' : 'Paid in full') : given ? 'Cash given' : 'Left to pay'}</span><strong>{c.naira(done ? done.change || done.total : given || left)}</strong></div>
+        <section className="tank" ref={tank}><Liquid level={wave} h={34} />
+          <div><span>{done ? (done.change ? 'Change to give back' : 'Paid in full') : given ? 'Cash given' : 'Left to pay'}</span>{/* change is shown at once, never counted, so nobody hands out a number that is still moving */}<strong>{done?.change ? c.naira(done.change) : <Money v={done ? done.total : given || left} ms={260} />}</strong></div>
           <div>{pays.map((p, i) => <p key={i}><b>{p.m}</b><b>{c.naira(p.a)}</b></p>)}<p><span>Sale total</span><span>{c.naira(total)}</span></p></div></section>
-        {done ? <section className="done"><span className="tick"><Icon d={I.check} s={42} /></span><h3>{done.change ? `Give ${c.naira(done.change)} change` : 'Payment complete'}</h3><p>Stock and today’s report are updated.</p><Receipt shop={s.shop} sale={done} customer={s.customers.find((x) => x.id === done.customerId)} /><button className="btn full tall" onClick={onClose}>Next customer</button></section>
+        {done ? <section className="done"><Tick /><h3>{done.change ? `Give ${c.naira(done.change)} change` : 'Payment complete'}</h3><p>Stock and today’s report are updated.</p><Receipt shop={s.shop} sale={done} customer={s.customers.find((x) => x.id === done.customerId)} /><button className="btn full tall" onClick={onClose}>Next customer</button></section>
           : <section>
             <Tabs dark items={c.METHODS} value={m} onChange={(v) => { setM(v); setEntry('') }} label="Payment method" />
             {m === 'Cash' ? <><div className="notes"><button onClick={() => setEntry(String(left))}>Exact</button>{notes.map((v) => <button key={v} onClick={() => setEntry(String(v))}>{c.naira(v)}</button>)}</div>

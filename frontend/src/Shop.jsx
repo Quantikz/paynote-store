@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as c from './core.js'
 import { api, recall, remember } from './store.js'
-import { Field, Liquid, Photo, Sheet, Stepper, Tabs } from './ui.jsx'
+import { Field, Liquid, Photo, Sheet, Stepper, Tabs, Money } from './ui.jsx'
+import { jelly, toss } from './motion.js'
 import { Qr } from './Qr.jsx'
 
 // The page a shop shares with its customers. It needs no account and never opens the till's own data.
@@ -10,7 +11,7 @@ export function Shop({ slug }) {
   const [cart, setCart] = useState(() => recall('cart-' + slug, {})), [who, setWho] = useState(() => recall('me', { name: '', phone: '' }))
   const [note, setNote] = useState(''), [q, setQ] = useState(''), [cat, setCat] = useState('All'), [open, setOpen] = useState(false), [busy, setBusy] = useState(false), [msg, setMsg] = useState('')
   const [mine, setMine] = useState(() => recall('order-' + slug, null)), [view, setView] = useState(!!mine)
-  const tryId = useRef(null)
+  const tryId = useRef(null), bar = useRef(null)
   const load = () => api('s/' + slug).then((r) => { setD(r); document.title = r.shop.name; setErr('') }, (e) => setErr(e.message))
   useEffect(() => { load() }, [slug])
   useEffect(() => { remember('cart-' + slug, cart); tryId.current = null }, [cart])
@@ -55,9 +56,9 @@ export function Shop({ slug }) {
     <header className="front"><h1>{d.shop.name}</h1><p>Fill your basket at home. Pay when you come.{d.shop.address && <><br />{d.shop.address}</>}</p>{mine && ['new', 'ready'].includes(mine.status) && <button className="btn" onClick={() => setView(true)}>Order {mine.code}: {mine.status === 'ready' ? 'ready' : 'sent'}</button>}</header>
     <label className="search"><input id="sq" aria-label="Search the shop" placeholder="What do you need?" value={q} onChange={(e) => setQ(e.target.value)} /></label>
     {cats.length > 2 && <Tabs items={cats} value={cat} onChange={setCat} label="Category" />}
-    <div className="tiles">{list.map((p) => { const n = cart[p.id]; return <article key={p.id} className={'tile item' + (p.inStock ? '' : ' out')} style={{ background: p.tint }}><button className="face-btn" disabled={!p.inStock} aria-label={`Add ${p.name}`} onClick={() => bump(p, 1)}>{p.img ? <img src={p.img} alt="" loading="lazy" /> : <b className="letter">{p.name[0].toUpperCase()}</b>}<span className="t"><span>{p.name}</span><strong>{c.naira(p.price)}</strong> {p.unit === 'each' ? '' : `per ${p.unit}`}</span></button>{!p.inStock ? <em className="low">Sold out</em> : n ? <Stepper name={p.name} value={n} onDec={() => bump(p, -1)} onInc={() => bump(p, 1)} /> : null}</article> })}</div>
+    <div className="tiles">{list.map((p) => { const n = cart[p.id]; return <article key={p.id} className={'tile item' + (p.inStock ? '' : ' out')} style={{ background: p.tint }}><button className="face-btn" disabled={!p.inStock} aria-label={`Add ${p.name}`} onClick={(e) => { bump(p, 1); toss(p.img, e.currentTarget.querySelector('img')?.getBoundingClientRect(), bar.current?.getBoundingClientRect(), () => jelly(bar.current)) }}>{p.img ? <img src={p.img} alt="" loading="lazy" /> : <b className="letter">{p.name[0].toUpperCase()}</b>}<span className="t"><span>{p.name}</span><strong>{c.naira(p.price)}</strong> {p.unit === 'each' ? '' : `per ${p.unit}`}</span></button>{!p.inStock ? <em className="low">Sold out</em> : n ? <Stepper name={p.name} value={n} onDec={() => bump(p, -1)} onInc={() => bump(p, 1)} /> : null}</article> })}</div>
     {!list.length && <div className="blank"><h2>{d.products.length ? 'Nothing matches that' : 'The shop has not added products yet'}</h2></div>}</main>
-    <button className="mini always" disabled={!lines.length} onClick={() => setOpen(true)}><span>{lines.length ? `${lines.length} in your basket` : 'Your basket is empty'}</span><strong>{c.naira(total)}</strong></button>
+    <button className="mini always" ref={bar} disabled={!lines.length} onClick={() => setOpen(true)}><span>{lines.length ? `${lines.length} in your basket` : 'Your basket is empty'}</span><strong><Money v={total} /></strong></button>
     {open && <Sheet title="Your basket" onClose={() => setOpen(false)}>{lines.map(({ p, n }) => <div className="line" key={p.id}><Photo p={p} /><span className="g"><b>{p.name}</b><small>{c.naira(c.lineTotal(p.price, n))}</small></span><Stepper name={p.name} value={n} onDec={() => bump(p, -1)} onInc={() => bump(p, 1)} /></div>)}
       <p className="kv sum"><span>Total</span><b>{c.naira(total)}</b></p>
       <form onSubmit={send}><Field label="Your name" id="wn" autoComplete="name" value={who.name} onChange={(e) => setWho({ ...who, name: e.target.value })} required maxLength={60} /><Field label="Phone, so the shop can reach you" id="wp" type="tel" autoComplete="tel" pattern="[+0-9 \(\)\-]{7,24}" title="A phone number" value={who.phone} onChange={(e) => setWho({ ...who, phone: e.target.value })} required maxLength={24} /><Field label="Anything the shop should know?" id="wo" placeholder="For example, ripe bananas please" value={note} onChange={(e) => setNote(e.target.value)} maxLength={200} />{msg && <p className="warn" role="alert">{msg}</p>}<button className="btn full tall" disabled={busy || !lines.length}>{busy ? 'Sending…' : 'Send to the shop'}</button><p className="soft">You pay at the shop, so no money is taken here. The shop confirms the final weight and price.</p></form></Sheet>}</div>

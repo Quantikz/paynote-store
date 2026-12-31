@@ -4,7 +4,7 @@ import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import * as c from './core.js'
 import { api, getMeta, hashPin, joinShop, listenForProblems, load, newSalt, register, sendReset, startShop, sync, useStore } from './store.js'
-import { Field, Liquid, Password, PinPad, Sheet, Tabs, Logo } from './ui.jsx'
+import { Field, Liquid, Password, PinPad, Sheet, Tabs, Logo, Blob } from './ui.jsx'
 import { Till } from './Till.jsx'
 import { Display } from './Display.jsx'
 import { Shop } from './Shop.jsx'
@@ -166,7 +166,7 @@ function App({ start }) {
     const props = { s, me, say, approve, go, lock: () => setMe(null) }, owner = c.can(me.role, 'staff') === 'yes'
     // Without an account a shop can be tried for the free days, counted from when this device first saw the price.
     const shut = meta ? c.planState(meta.plan) === 'off' : !!offer && Date.now() > offer.since + offer.trial * 864e5
-    view = Page ? <div className="office"><nav aria-label="Office"><b><Logo />Paynote</b><button className="open" onClick={() => go('')}>Till</button>{allowed.filter((x) => x[1]).map(([k, t]) => <button key={k} aria-current={k === hash ? 'page' : undefined} ref={k === hash ? (n) => { const v = n?.parentNode; if (v && v.scrollWidth > v.clientWidth) v.scrollLeft = n.offsetLeft - v.clientWidth / 2 + n.offsetWidth / 2 } : null} onClick={() => go(k)}>{t}</button>)}<button onClick={() => setMe(null)}>Lock</button></nav><main><Page {...props} /></main></div> : shut ? <Gate {...props} owner={owner} offer={offer} /> : <Till {...props} />
+    view = Page ? <div className="office"><nav aria-label="Office"><Blob at={hash} /><b><Logo />Paynote</b><button className="open" onClick={() => go('')}>Till</button>{allowed.filter((x) => x[1]).map(([k, t]) => <button key={k} aria-current={k === hash ? 'page' : undefined} ref={k === hash ? (n) => { const v = n?.parentNode; if (v && v.scrollWidth > v.clientWidth) v.scrollLeft = n.offsetLeft - v.clientWidth / 2 + n.offsetWidth / 2 } : null} onClick={() => go(k)}>{t}</button>)}<button onClick={() => setMe(null)}>Lock</button></nav><main key={hash}><Page {...props} /></main></div> : shut ? <Gate {...props} owner={owner} offer={offer} /> : <Till {...props} />
   }
   const net = meta && me && (meta.removed ? 'This device was removed from the shop' : meta.paused ? 'This shop is blocked. Contact Paynote. Sales stay saved on this device.' : online === false ? (waiting ? `Offline, ${waiting} to send` : 'Offline, selling still works') : '')
   const due = meta && me && hash !== 'plan' && ['soon', 'late'].includes(c.planState(meta.plan)) && c.can(me.role, 'staff') === 'yes' && planLine(meta.plan)

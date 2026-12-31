@@ -1,4 +1,6 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { naira } from './core.js'
+import { count, droplet, growIn, shrinkOut, slosh } from './motion.js'
 import { hashPin } from './store.js'
 
 export const Icon = ({ d, s = 22 }) => (
@@ -19,15 +21,38 @@ export const Logo = () => {
 
 // Liquid that sits at a level from 0 (empty) to 1 (full).
 export function Liquid({ level, color = 'var(--yellow)', h = 30, moving = true }) {
-  const l = Math.max(0, Math.min(1, level || 0))
+  const l = Math.max(0, Math.min(1, level || 0)), ref = useRef(null), was = useRef(l)
+  useEffect(() => { if (moving && was.current !== l) slosh(ref.current?.querySelector('svg'), Math.min(1, 0.4 + Math.abs(l - was.current) * 2)); was.current = l }, [l])
   return (
-    <span aria-hidden="true" className="liquid" style={{ transform: `translateY(${100 - l * 100}%)`, color }}>
+    <span aria-hidden="true" className="liquid" ref={ref} style={{ transform: `translateY(${100 - l * 100}%)`, color }}>
       {l > 0 && l < 1 && (
         <svg className={moving ? 'wave' : ''} width="200%" height={h} viewBox="0 0 200 10" preserveAspectRatio="none" style={{ top: 1 - h }} fill="currentColor"><path d="M0 5Q25-3 50 5T100 5T150 5T200 5V10H0Z" /></svg>
       )}
       <i />
     </span>
   )
+}
+
+// A sum of money that counts to its new value. With `fresh` it also counts up from nothing the first time.
+export function Money({ v, fresh, ms }) {
+  const ref = useRef(null), at = useRef(fresh ? 0 : v)
+  useLayoutEffect(() => {
+    if (at.current === v) return
+    return count(at.current, v, (x) => { at.current = x; if (ref.current) ref.current.textContent = naira(x) }, ms ?? (fresh && !at.current ? 800 : 420))
+  }, [v])
+  return <span ref={ref} className="money">{naira(v)}</span>
+}
+
+// The highlight behind the open page in a menu.
+export function Blob({ at }) {
+  const ref = useRef(null), was = useRef(null)
+  useLayoutEffect(() => {
+    const put = (move) => { const n = ref.current?.parentNode.querySelector('[aria-current]'); if (!n) return; const r = { x: n.offsetLeft, y: n.offsetTop, w: n.offsetWidth, h: n.offsetHeight }; droplet(ref.current, move ? was.current : null, r); was.current = r }
+    put(true)
+    const o = new ResizeObserver(() => put(false)); o.observe(ref.current.parentNode)
+    return () => o.disconnect()
+  }, [at])
+  return <i className="blob" ref={ref} aria-hidden="true" />
 }
 
 // The selected pill's leading edge moves first and its tail catches up, like a droplet.
@@ -52,11 +77,12 @@ export function Tabs({ items, value, onChange, dark, label }) {
 
 export function Sheet({ title, onClose, children, wide }) {
   const ref = useRef(null)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const before = document.activeElement
     const d = ref.current
     d.showModal()
-    return () => { d.close(); before?.focus?.() }
+    const from = growIn(d, d.firstElementChild)
+    return () => { shrinkOut(d, from); d.close(); before?.focus?.({ preventScroll: true }) }
   }, [])
   return (
     <dialog ref={ref} className={'sheet' + (wide ? ' wide' : '')} aria-label={title} onCancel={(e) => { e.preventDefault(); onClose() }} onClick={(e) => e.target === ref.current && onClose()}>
