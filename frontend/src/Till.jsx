@@ -166,7 +166,7 @@ function Basket({ till, sale, setSale, cart, t, customer, bump, setQty, setUi, h
         {none && <div className="blank"><h2>Ready for the next customer</h2><p>Scan an item or tap a product.</p></div>}
         {cart.map(([id, n]) => {
           const p = s.products.find((x) => x.id === id)
-          return <div className="line" key={id}><Photo p={p} /><span className="g"><b>{p.name}</b><small><Money v={c.lineTotal(p.price, n)} /></small>{n > c.canSell(p) && <small className="warn" role="alert">{c.tooMany(p)}</small>}</span><Stepper name={p.name} value={p.unit === 'kg' ? <input className="qty" aria-label={`Kilos of ${p.name}`} inputMode="decimal" defaultValue={n} key={n} onBlur={(e) => { const v = c.qtyOf(e.target.value); if (v !== n) setQty(p, () => v); e.target.value = Math.min(v, c.canSell(p)) || n }} onKeyDown={(e) => e.key === 'Enter' && e.target.blur()} /> : n} onDec={() => bump(p, -1)} onInc={() => bump(p, 1)} /></div>
+          return <div className="line" key={id}><Photo p={p} /><span className="g"><b>{p.name}</b><small><Money v={c.lineTotal(p.price, n)} /></small>{n > c.canSell(p) && <small className="warn" role="alert">{c.tooMany(p)}</small>}<button type="button" className="remove" aria-label={`Remove ${p.name}`} onClick={() => setQty(p, () => 0)}>Remove</button></span><Stepper name={p.name} value={p.unit === 'kg' ? <input className="qty" aria-label={`Kilos of ${p.name}`} inputMode="decimal" defaultValue={n} key={n} onBlur={(e) => { const v = c.qtyOf(e.target.value); if (v !== n) setQty(p, () => v); e.target.value = Math.min(v, c.canSell(p)) || n }} onKeyDown={(e) => e.key === 'Enter' && e.target.blur()} /> : n} onDec={() => bump(p, -1)} onInc={() => bump(p, 1)} /></div>
         })}
       </div>
       <footer>
