@@ -4,7 +4,7 @@ Point of sale for supermarkets and shops, live at https://www.paynote.site. Reac
 
 - `frontend/src/core.js`: every shop rule (totals, VAT, payments, credit, refunds, cash-up, permissions). The till and the server both run this one file.
 - `frontend/src/store.js`: the device's own copy, the queue of unsent changes, sync, PIN hashing
-- `frontend/src/Till.jsx`, `Office.jsx`, `Receipt.jsx`, `Display.jsx`: the screens. `Shop.jsx`: the page customers order from
+- `frontend/src/Till.jsx`, `Office.jsx`, `Receipt.jsx`, `Edit.jsx`, `Display.jsx`: the screens. `Shop.jsx`: the page customers order from
 - `server/src/app.js`: accounts, devices and the API. `server/src/sync.js`: applies changes and sends out new ones
 - `server/migrations`: the PostgreSQL tables, plus `sale_lines` and `sale_payments` views for reports
 
@@ -15,6 +15,10 @@ To put it on a server, see [DEPLOY.md](DEPLOY.md).
 Each action is one operation with its own id. A till applies it at once and queues it. The server locks the shop, checks the operation with the same rules, saves it and gives each changed record a new revision number. Tills ask for everything after the last revision they saw. Sending an operation twice does nothing the second time. A sale made offline is always kept as it happened, even if prices or stock changed meanwhile.
 
 With no server, the app still works on its own on one device.
+
+## Editing a receipt
+
+Only an owner can edit a finished receipt: goods, prices, discount, customer and how it was paid. Stock, the customer's debt and the cash drawer move by the difference. If that drawer was already counted, its expected cash is corrected too. The receipt keeps what it said before, who edited it, when and why. A refunded receipt cannot be edited.
 
 ## Customer link
 

@@ -80,6 +80,17 @@ test('credit, refund, repayment and cash-up agree between till and server', asyn
   const sale = A.s.sales.find((x) => x.no === '1001'), r = await B.sync([B.op('refund', { id: sale.id }), B.op('refund', { id: sale.id })])
   assert.equal(r[0].error, null); assert.match(r[1].error, /already refunded/); await A.sync(); assert.equal(A.stock('Mango'), 56)
 })
+test('a receipt changed on one till is the same on every till, even after its drawer was counted', async () => {
+  const id = A.s.products.find((x) => x.name === 'Mango').id, k = A.s.customers[0].id, before = A.stock('Mango'), owed = A.s.customers[0].owe
+  await A.sync([A.op('shiftOpen', { float: 0 }), A.sale('Mango', 4, [{ m: 'Cash', a: 2000 }])]); const x = A.s.sales.find((y) => y.lines[0].pid === id && y.till === 1 && !y.refundedAt), shift = x.shift
+  await A.sync([A.op('shiftClose', { counted: 0 })]); await B.sync(); const due = A.s.shifts.find((y) => y.id === shift).expected
+  const data = c.makeEdit(B.s, B.s.sales.find((y) => y.id === x.id), { items: [{ pid: id, qty: 3, price: 500 }], pays: [{ m: 'Transfer', a: 1000 }, { m: 'Credit', a: 500 }], customerId: k, why: 'Typed cash' })
+  const r = await B.sync([B.op('editSale', data), B.op('editSale', data)]); assert.equal(r[0].error, null); assert.match(r[1].error, /another device/)
+  await A.sync(); const y = A.s.sales.find((z) => z.id === x.id)
+  assert.equal(y.total, 1500); assert.equal(y.edits.length, 1); assert.equal(A.stock('Mango'), before - 3); assert.equal(A.s.customers[0].owe, owed + 500); assert.equal(A.s.shifts.find((z) => z.id === shift).expected, due - 2000)
+  assert.ok(A.s.log.some((l) => /Typed cash/.test(l.what))); assert.deepEqual(A.s.sales.find((z) => z.id === x.id), B.s.sales.find((z) => z.id === x.id))
+  assert.equal((await A.sync([A.op('refund', { id: x.id })]))[0].error, null); await B.sync(); assert.equal(B.stock('Mango'), before); assert.equal(A.s.customers[0].owe, owed)
+})
 test('photos travel once, removals reach every till, barcodes stay unique', async () => {
   const p = A.s.products.find((x) => x.name === 'Lemon'), img = 'data:image/webp;base64,' + 'A'.repeat(5000)
   await A.sync([A.op('product', { id: p.id, add: 0, set: { img, barcode: '555' } })]); await B.sync(); assert.equal(B.s.products.find((x) => x.id === p.id).img, img)

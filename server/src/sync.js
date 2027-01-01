@@ -17,15 +17,17 @@ async function loadFor(c, shop, op) {
   const d = op.data ?? {}, str = (v) => (typeof v === 'string' ? v : '')
   const pids = Array.isArray(d.lines) ? d.lines.slice(0, 500).map((l) => str(l?.pid)) : []
   const s = { shop: shop.data, staff: await some(c, shop.id, 'staff', 'true', []), products: [], customers: [], sales: [], held: [], repayments: [], orders: [], shifts: await some(c, shop.id, 'shifts', 'open and till = $2', [Number.isInteger(op.till) ? op.till : 0]), deliveries: [], log: [] }
-  let cid = str(d.customerId)
-  if (op.type === 'refund') {
+  let cid = str(d.customerId), oldCid = ''
+  if (op.type === 'refund' || op.type === 'editSale') {
     s.sales = await some(c, shop.id, 'sales', 'id = $2', [str(d.id)])
-    if (s.sales[0]) { pids.push(...s.sales[0].lines.map((l) => l.pid)); cid = s.sales[0].customerId ?? '' }
+    if (s.sales[0]) { pids.push(...s.sales[0].lines.map((l) => l.pid)); oldCid = s.sales[0].customerId ?? '' }
   }
+  // An edit may reach back into a drawer that was already counted, or one on another till.
+  if (op.type === 'editSale' && s.sales[0]) s.shifts = await some(c, shop.id, 'shifts', 'id = $2', [s.sales[0].shift])
   if (op.type === 'customer') cid = str(d.id)
   if (op.type === 'product' || op.type === 'removeProduct') s.products = await some(c, shop.id, 'products', 'id = $2 or barcode = $3', [str(d.id), str(d.set?.barcode)])
   else if (pids.length) s.products = await some(c, shop.id, 'products', 'id = any($2)', [pids])
-  if (cid) s.customers = await some(c, shop.id, 'customers', 'id = $2', [cid])
+  if (cid || oldCid) s.customers = await some(c, shop.id, 'customers', 'id = any($2)', [[cid, oldCid]])
   if (op.type === 'order' || d.orderId) s.orders = await some(c, shop.id, 'orders', 'id = $2', [str(op.type === 'order' ? d.id : d.orderId)])
   if (op.type === 'unhold') s.held = await some(c, shop.id, 'held', 'id = $2', [str(d.id)])
   if (op.type === 'shiftClose' && s.shifts[0]) {

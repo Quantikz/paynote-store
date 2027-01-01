@@ -103,3 +103,48 @@ test('nothing can be sold that the shop does not have', () => {
   assert.throws(() => sell([[m.id, 4]]), /Only 3 of Mango left/); m.stock = -1; assert.throws(() => sell([[m.id, 1]]), /Mango is finished/); assert.equal(c.canSell(m), 0)
   assert.throws(() => c.priceOrder(s.products, [{ pid: g.id, qty: 2 }]), /does not have that much Ginger/); assert.equal(c.priceOrder(s.products, [{ pid: g.id, qty: 1.5 }]).lines.length, 1)
 })
+
+const change = (s, o, by) => { const x = s.sales.find((y) => y.id === (o.id ?? s.sales[0].id)); return run(s, 'editSale', c.makeEdit(s, x, { items: x.lines, pays: x.pays, disc: x.disc, customerId: x.customerId, ...o }), by) }
+test('the owner changes a receipt and stock, drawer, reports and history follow', () => {
+  let s = run(base(), 'shiftOpen', { float: 1000 }); const m = P(s, 'Mango').id, g = P(s, 'Ginger').id
+  s = sell(s, [[m, 5]], [{ m: 'Cash', a: 3000 }])
+  s = change(s, { items: [{ pid: m, qty: 3, price: 500 }, { pid: g, qty: 1, price: 3000 }], pays: [{ m: 'Cash', a: 2500 }, { m: 'Transfer', a: 2000 }], why: 'Wrong count' })
+  const x = s.sales[0]
+  assert.equal(x.total, 4500); assert.equal(x.change, 0); assert.equal(x.no, '1001'); assert.equal(P(s, 'Mango').stock, 55); assert.equal(P(s, 'Ginger').stock, 2)
+  assert.equal(c.drawer(s, c.openShift(s)).expected, 3500); assert.equal(c.daily(s).total, 4500); assert.equal(c.daily(s).mix.Transfer, 2000)
+  assert.equal(x.edits.length, 1); assert.equal(x.edits[0].before.total, 2500); assert.match(s.log[0].what, /1001: ₦2,500 to ₦4,500. Wrong count/)
+  s = run(s, 'refund', { id: x.id }); assert.equal(P(s, 'Mango').stock, 58); assert.equal(P(s, 'Ginger').stock, 3); assert.equal(c.drawer(s, c.openShift(s)).expected, 1000)
+  assert.throws(() => change(s, {}), /refunded/)
+})
+test('only an owner changes receipts, and never from an old copy', () => {
+  let s = withStaff(withStaff(base(), 'cash', 'Cashier'), 'boss', 'Manager'); s = sell(s, [[P(s, 'Mango').id, 2]], [{ m: 'Cash', a: 1000 }])
+  for (const by of ['cash', 'boss']) { assert.throws(() => change(s, {}, { by }), /cannot/); assert.throws(() => change(s, {}, { by, ok: own(s) }), /cannot/) }
+  const stale = c.makeEdit(s, s.sales[0], { items: s.sales[0].lines, pays: [{ m: 'Card', a: 1000 }] }); s = change(s, { pays: [{ m: 'Transfer', a: 1000 }] })
+  assert.throws(() => run(s, 'editSale', stale), /another device/)
+  const ok = c.makeEdit(s, s.sales[0], { items: s.sales[0].lines, pays: s.sales[0].pays })
+  for (const bad of [{ total: 1 }, { pays: [] }, { lines: [] }, { lines: [...ok.lines, ...ok.lines], sub: 2000, total: 2000 }, { why: 5 }]) assert.throws(() => run(s, 'editSale', { ...ok, ...bad }), JSON.stringify(bad))
+  assert.throws(() => change(s, { items: [{ pid: P(s, 'Mango').id, qty: 999, price: 500 }], pays: [{ m: 'Cash', a: 999 * 500 }] }), /Only 56 of Mango left/)
+})
+test('changing a receipt moves what a customer owes', () => {
+  let s = base(); const k = s.customers[0].id, w = P(s, 'Watermelon').id
+  s = run(s, 'customer', { id: 'k2', name: 'Bala', phone: '', limit: 9000 }); const owe = (id) => s.customers.find((x) => x.id === id).owe
+  s = sell(s, [[w, 2]], [{ m: 'Credit', a: 5000 }], { customerId: k })
+  s = change(s, { customerId: 'k2' }); assert.equal(owe(k), 0); assert.equal(owe('k2'), 5000)
+  s = change(s, { pays: [{ m: 'Cash', a: 2000 }, { m: 'Credit', a: 3000 }] }); assert.equal(owe('k2'), 3000)
+  s = run(s, 'repay', { customerId: 'k2', a: 1000, m: 'Cash' }); assert.throws(() => change(s, { pays: [{ m: 'Cash', a: 5000 }] }), /already paid back/)
+  s = change(s, { why: 'name only' }); assert.equal(owe('k2'), 2000)
+  assert.throws(() => change(s, { customerId: null }), /Choose the customer/); assert.throws(() => change(s, { items: [{ pid: w, qty: 2, price: 9000 }], pays: [{ m: 'Credit', a: 18000 }] }), /at most/)
+})
+test('a wrongly typed payment found after cash-up stops showing as missing cash', () => {
+  let s = run(base(), 'shiftOpen', { float: 0 }); s = sell(s, [[P(s, 'Mango').id, 2]], [{ m: 'Cash', a: 1000 }]); s = run(s, 'shiftClose', { counted: 0 })
+  assert.equal(s.shifts[0].expected, 1000); s = change(s, { pays: [{ m: 'Transfer', a: 1000 }] }); assert.equal(s.shifts[0].expected, 0); assert.equal(s.shifts[0].counted, 0)
+})
+test('one bill, several ways to pay', () => {
+  const r = c.splitPays({ Cash: '2000', Transfer: '1700' }, 3700); assert.deepEqual(r.pays, [{ m: 'Cash', a: 2000 }, { m: 'Transfer', a: 1700 }]); assert.ok(r.ok)
+  assert.equal(c.splitPays({ Cash: '500' }, 3700).left, 3200); assert.equal(c.splitPays({ Cash: '3000', Transfer: '1700' }, 3700).change, 1000)
+  const over = c.splitPays({ Transfer: '4000', Cash: '500' }, 3700); assert.ok(!over.ok); assert.equal(over.over, 300); assert.equal(over.change, 0)
+})
+test('the worth of the shop', () => {
+  const s = base(); s.products = [{ price: 500, cost: 300, stock: 4 }, { price: 1000, cost: 0, stock: 1.5 }, { price: 900, cost: 800, stock: -2 }]
+  assert.deepEqual(c.stockValue(s), { sell: 3500, cost: 1200, noCost: 1 })
+})

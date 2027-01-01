@@ -4,6 +4,7 @@
 
 export const VERSION = 3
 export const METHODS = ['Cash', 'Transfer', 'Card', 'Credit']
+export const payName = (m) => (m === 'Credit' ? 'Pay later' : m) // what people read
 export const ROLES = ['Cashier', 'Manager', 'Stock keeper', 'Owner']
 
 // yes = allowed, ask = needs a manager or owner PIN, no = not allowed
@@ -11,6 +12,7 @@ export const RULES = [
   ['sell', 'Sell and take payment', { Cashier: 'yes', Manager: 'yes', 'Stock keeper': 'no', Owner: 'yes' }],
   ['discount', 'Give a discount', { Cashier: 'ask', Manager: 'yes', 'Stock keeper': 'no', Owner: 'yes' }],
   ['refund', 'Refund a sale', { Cashier: 'ask', Manager: 'yes', 'Stock keeper': 'no', Owner: 'yes' }],
+  ['edit', 'Edit a finished receipt', { Cashier: 'no', Manager: 'no', 'Stock keeper': 'no', Owner: 'yes' }],
   ['products', 'Add products and change prices', { Cashier: 'no', Manager: 'yes', 'Stock keeper': 'no', Owner: 'yes' }],
   ['receive', 'Receive deliveries', { Cashier: 'no', Manager: 'yes', 'Stock keeper': 'yes', Owner: 'yes' }],
   ['customers', 'Manage customers and credit', { Cashier: 'yes', Manager: 'yes', 'Stock keeper': 'no', Owner: 'yes' }],
@@ -31,6 +33,9 @@ export const sameDay = (a, b) => dayKey(a) === dayKey(b)
 export const step = (p) => (p.unit === 'kg' ? 0.5 : 1)
 export const lineTotal = (price, qty) => Math.round(price * qty)
 
+// Prices already include VAT, so it is taken out of the discounted price.
+const vatIn = (state, vatable, sub, total) => { const rate = state.shop.vatRate || 0; return sub ? Math.round(((vatable * (total / sub)) * rate) / (100 + rate)) : 0 }
+
 export function totals(state, cart, { customerId, discount = 0 } = {}) {
   let sub = 0
   let vatable = 0
@@ -46,9 +51,7 @@ export function totals(state, cart, { customerId, discount = 0 } = {}) {
   const member = customerId ? Math.round((sub * (state.shop.memberPct || 0)) / 100) : 0
   const disc = Math.min(sub, member + whole(discount))
   const total = sub - disc
-  // Prices already include VAT, so it is taken out of the discounted price.
-  const rate = state.shop.vatRate || 0
-  const vat = sub ? Math.round(((vatable * (total / sub)) * rate) / (100 + rate)) : 0
+  const vat = vatIn(state, vatable, sub, total)
   return { lines, sub, member, manual: disc - member > 0 ? disc - member : 0, disc, total, vat }
 }
 
@@ -61,6 +64,19 @@ export function addPay(pays, method, amount, total) {
   return a > 0 && left > 0 ? [...pays, { m: method, a }] : pays
 }
 
+// Several ways to pay one bill, as typed: { Cash: '2000', Transfer: '1700' }. ok means it can be saved.
+export function splitPays(amounts, total) {
+  const pays = METHODS.map((m) => ({ m, a: whole(amounts[m]) })).filter((p) => p.a > 0)
+  const over = paidSum(pays.filter((p) => p.m !== 'Cash')) - total, rest = total - paidSum(pays)
+  return { pays, left: Math.max(0, rest), change: over > 0 ? 0 : Math.max(0, -rest), over: Math.max(0, over), ok: rest <= 0 && over <= 0 }
+}
+
+// What the goods in the shop are worth now. Oversold goods count as none. noCost: how many have no cost price yet.
+export function stockValue(s) {
+  const has = s.products.filter((p) => p.stock > 0), sum = (k) => has.reduce((a, p) => a + lineTotal(p[k], p.stock), 0)
+  return { sell: sum('price'), cost: sum('cost'), noCost: has.filter((p) => !p.cost).length }
+}
+
 
 // ---- operations ----
 const fail = (m) => { throw new Error(m) }
@@ -71,7 +87,7 @@ const isId = (v) => typeof v === 'string' && /^[\w-]{1,80}$/.test(v)
 const need = (ok, what) => ok || fail(`This record is damaged (${what})`)
 
 const PERMIT = {
-  sale: 'sell', order: 'sell', hold: 'sell', unhold: 'sell', refund: 'refund', repay: 'customers', customer: 'customers', shiftOpen: 'cashup', shiftClose: 'cashup',
+  sale: 'sell', order: 'sell', hold: 'sell', unhold: 'sell', refund: 'refund', editSale: 'edit', repay: 'customers', customer: 'customers', shiftOpen: 'cashup', shiftClose: 'cashup',
   payOut: 'cashup', receive: 'receive', product: 'products', removeProduct: 'products', staff: 'staff', shop: 'staff',
 }
 export const TYPES = Object.keys(PERMIT)
@@ -110,6 +126,27 @@ export function makeSale(s, { cart, pays, customerId = null, discount = 0, till 
   }
   const seq = nextSeq(s, till)
   return { ...(orderId ? { orderId } : {}), seq, no: saleNo(till, seq), customerId, customer: cust?.name ?? '', lines: t.lines, sub: t.sub, member: t.member, disc: t.disc, vat: t.vat, total: t.total, pays, change: paidSum(pays) - t.total }
+}
+
+// Corrects a finished sale. items: [{ pid, qty, price }]. Goods already on the receipt keep their name and cost.
+export function makeEdit(s, sale, { items, pays, disc = 0, customerId = null, why = '' }) {
+  const lines = items.filter((i) => i.qty > 0).map((i) => {
+    const old = sale.lines.find((l) => l.pid === i.pid), p = s.products.find((x) => x.id === i.pid)
+    const l = old ?? (p ? { pid: p.id, name: p.name, unit: p.unit, cost: p.cost, vat: !!p.vat } : fail('That product was removed'))
+    if (p && i.qty - (old?.qty ?? 0) > canSell(p)) fail(tooMany(p))
+    return { ...l, qty: i.qty, price: i.price, sum: lineTotal(i.price, i.qty) }
+  })
+  if (!lines.length) fail('A receipt needs at least one item. To cancel it, return the goods instead.')
+  const t = editTotals(s, lines, disc), cust = s.customers.find((c) => c.id === customerId)
+  if (paidSum(pays) < t.total) fail('The payment is less than the total')
+  const more = creditOf({ pays }) - (sale.customerId === customerId ? creditOf(sale) : 0)
+  if (creditOf({ pays }) && !cust) fail('Choose the customer who will pay later')
+  if (more > 0 && cust.owe + more > cust.limit) fail(`${cust.name} may owe ${naira(cust.limit)} at most. You can raise it in Customers.`)
+  return { id: sale.id, edit: sale.edits?.length ?? 0, lines, ...t, pays, change: paidSum(pays) - t.total, customerId: cust?.id ?? null, customer: cust?.name ?? '', why }
+}
+export function editTotals(s, lines, disc) {
+  const sub = lines.reduce((a, l) => a + l.sum, 0), d = Math.min(sub, whole(disc)), total = sub - d
+  return { sub, disc: d, total, vat: vatIn(s, lines.reduce((a, l) => a + (l.vat ? l.sum : 0), 0), sub, total) }
 }
 
 function checkSale(d, till) {
@@ -169,6 +206,35 @@ const DO = {
       sales: patch(s.sales, sale.id, (x) => ({ ...x, refundedAt: op.at, refundedBy: s.staff.find((y) => y.id === op.ok)?.name ?? me.name, refundShift: shift.id, refundCash: cashIn(x) + credit - creditBack })),
       products: s.products.map((p) => { const q = sale.lines.filter((l) => l.pid === p.id).reduce((a, l) => a + l.qty, 0); return q ? { ...p, stock: r3(p.stock + q) } : p }),
       customers: sale.customerId ? patch(s.customers, sale.customerId, (c) => ({ ...c, spent: Math.max(0, (c.spent || 0) - sale.total), owe: c.owe - creditBack })) : s.customers,
+    }
+  },
+  // The owner corrects a finished sale. Stock, the customer's debt and the drawer move by the difference only,
+  // and what the receipt said before is kept on it.
+  editSale(s, op, me, log) {
+    const d = op.data, sale = s.sales.find((x) => x.id === d.id) ?? fail('That receipt was not found')
+    if (sale.refundedAt) fail(`Receipt ${sale.no} was refunded, so it cannot be changed`)
+    need(isInt(d.edit) && isStr(d.why), 'change')
+    if (d.edit !== (sale.edits?.length ?? 0)) fail(`Receipt ${sale.no} was just changed on another device. Open it again.`)
+    checkSale({ ...d, seq: sale.seq, no: sale.no, member: 0 }, sale.till)
+    need(new Set(d.lines.map((l) => l.pid)).size === d.lines.length, 'items')
+    const now = { lines: d.lines, sub: d.sub, disc: d.disc, total: d.total, vat: d.vat, pays: d.pays, change: d.change, customerId: d.customerId, customer: d.customer }
+    const before = Object.fromEntries(Object.keys(now).map((k) => [k, sale[k]]))
+    if (d.customerId && !s.customers.some((c) => c.id === d.customerId)) fail('That customer was not found')
+    const was = (c, v) => (c.id === sale.customerId ? v : 0), is = (c, v) => (c.id === d.customerId ? v : 0)
+    const qty = (lines, id) => lines.filter((l) => l.pid === id).reduce((a, l) => a + l.qty, 0)
+    log(`Edited receipt ${sale.no}: ${sale.total === d.total ? `total still ${naira(d.total)}` : `${naira(sale.total)} to ${naira(d.total)}`}${d.why.trim() ? `. ${d.why.trim()}` : ''}`)
+    return {
+      ...s,
+      sales: patch(s.sales, sale.id, (x) => ({ ...x, ...now, edits: [...(x.edits ?? []), { at: op.at, by: me.name, why: d.why.trim(), before }] })),
+      products: s.products.map((p) => { const q = r3(qty(sale.lines, p.id) - qty(d.lines, p.id)); return q ? { ...p, stock: r3(p.stock + q), full: Math.max(p.full, r3(p.stock + q)) } : p }),
+      customers: s.customers.map((c) => {
+        if (c.id !== sale.customerId && c.id !== d.customerId) return c
+        const owe = c.owe - was(c, creditOf(sale)) + is(c, creditOf(d))
+        if (owe < 0) fail(`${c.name} has already paid back part of this receipt. Return the goods instead.`)
+        return { ...c, owe, spent: Math.max(0, (c.spent || 0) - was(c, sale.total) + is(c, d.total)), dueAt: owe && !c.owe ? op.at + 14 * 864e5 : c.dueAt ?? null }
+      }),
+      // An open drawer adds itself up. A finished count is corrected, so a wrongly typed payment stops showing as missing cash.
+      shifts: patch(s.shifts, sale.shift, (x) => (x.closedAt && cashIn(d) !== cashIn(sale) ? { ...x, expected: x.expected + cashIn(d) - cashIn(sale) } : x)),
     }
   },
   repay(s, op, me, log) {
@@ -413,19 +479,19 @@ export function checkBackup(raw) {
 export function salesCsv(s) {
   // A leading = + - or @ would run as a formula in Excel, so it gets a quote in front.
   const q = (v) => { let t = String(v ?? ''); if (/^[=+\-@\t\r]/.test(t)) t = "'" + t; return `"${t.replace(/"/g, '""')}"` }
-  const rows = [['Sale', 'Date', 'Staff', 'Customer', 'Items', 'Discount', 'VAT', 'Total', 'Cash', 'Transfer', 'Card', 'Credit', 'Status']]
+  const rows = [['Sale', 'Date', 'Staff', 'Customer', 'Items', 'Discount', 'VAT', 'Total', 'Cash', 'Transfer', 'Card', 'Pay later', 'Status']]
   for (const x of s.sales) {
     const by = (m) => x.pays.filter((p) => p.m === m).reduce((a, p) => a + p.a, 0)
-    rows.push([x.no, new Date(x.at).toLocaleString('en-GB'), x.staff, x.customer, x.lines.map((l) => `${l.qty} ${l.name}`).join('; '), x.disc, x.vat, x.total, by('Cash') - x.change, by('Transfer'), by('Card'), by('Credit'), x.refundedAt ? 'Refunded' : 'Paid'])
+    rows.push([x.no, new Date(x.at).toLocaleString('en-GB'), x.staff, x.customer, x.lines.map((l) => `${l.qty} ${l.name}`).join('; '), x.disc, x.vat, x.total, by('Cash') - x.change, by('Transfer'), by('Card'), by('Credit'), x.refundedAt ? 'Refunded' : x.edits ? 'Paid, edited' : 'Paid'])
   }
   return '\ufeff' + rows.map((r) => r.map(q).join(',')).join('\r\n')
 }
 
 export function receiptText(shop, x) {
-  return [`*${shop.name}*`, `Sale ${x.no}, ${new Date(x.at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}`, '',
+  return [`*${shop.name}*`, `Receipt ${x.no}, ${new Date(x.at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}`, '',
     ...x.lines.map((l) => `${l.name} x ${l.qty}${l.unit === 'kg' ? ' kg' : ''}: ${naira(l.sum)}`), '',
     ...(x.disc ? [`Discount: ${naira(-x.disc)}`] : []), `*Total: ${naira(x.total)}*`,
-    ...x.pays.map((p) => `${p.m}: ${naira(p.a)}`), ...(x.change ? [`Change: ${naira(x.change)}`] : []), '', shop.footer].join('\n')
+    ...x.pays.map((p) => `${payName(p.m)}: ${naira(p.a)}`), ...(x.change ? [`Change: ${naira(x.change)}`] : []), '', shop.footer].join('\n')
 }
 
 // ---- the shop's customer link ----

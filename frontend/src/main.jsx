@@ -4,7 +4,7 @@ import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import * as c from './core.js'
 import { api, getMeta, hashPin, joinShop, listenForProblems, load, newSalt, register, sendReset, startShop, sync, useStore } from './store.js'
-import { Field, Liquid, Password, PinPad, Sheet, Tabs, Logo, Blob } from './ui.jsx'
+import { Field, I, Icon, Liquid, Password, PinPad, Sheet, Tabs, Logo, Blob } from './ui.jsx'
 import { Till } from './Till.jsx'
 import { Display } from './Display.jsx'
 import { Shop } from './Shop.jsx'
@@ -14,7 +14,8 @@ import * as O from './Office.jsx'
 import { Gate, Paid, Plan, planLine, useOffer } from './Billing.jsx'
 import { applyUpdate, justUpdated, keepUpdated, useUpdate } from './update.js'
 
-const PAGES = [['today', 'Today', O.Today], ['sales', 'Sales', O.Sales, 'sell'], ['stock', 'Stock', O.Stock], ['deliveries', 'Deliveries', O.Deliveries, 'receive'], ['customers', 'Customers', O.Customers, 'customers'], ['cashup', 'Cash-up', O.CashUp, 'cashup'], ['staff', 'Staff', O.Staff, 'staff'], ['settings', 'Settings', O.Settings, 'staff'], ['plan', '', Plan, 'staff']]
+// address, name, screen, who may open it, picture, what it is for
+const PAGES = [['today', 'Home', O.Today, null, I.home], ['sales', 'Receipts', O.Sales, 'sell', I.receipt, 'Find or print one'], ['stock', 'Products', O.Stock, null, I.goods, 'Prices and what is left'], ['deliveries', 'New stock', O.Deliveries, 'receive', I.van, 'Add goods that arrived'], ['customers', 'Customers', O.Customers, 'customers', I.people, 'And who owes you'], ['cashup', 'Count cash', O.CashUp, 'cashup', I.cash, 'Check the cash drawer'], ['staff', 'Staff', O.Staff, 'staff', I.staff, 'Add workers and PINs'], ['settings', 'Settings', O.Settings, 'staff', I.gear, 'Shop name, bank, link'], ['plan', '', Plan, 'staff']]
 const useHash = () => { const [h, set] = useState(location.hash.slice(1)); useEffect(() => { const f = () => set(location.hash.slice(1)); addEventListener('hashchange', f); return () => removeEventListener('hashchange', f) }, []); return h }
 
 function Setup({ say, start, onNew }) {
@@ -158,15 +159,15 @@ function App({ start }) {
   else if (!ready) view = null
   else if (!s) view = <Setup say={say} start={start} onNew={() => setGreet(true)} />
   else if (greet && meta?.confirmed === false && !meta.removed) view = <Confirm email={meta.email} done={() => setGreet(false)} />
-  else if (!me) view = <Lock s={s} say={say} online={!!meta && !meta.removed} onIn={(p) => setMe(p.id)} />
+  else if (!me) view = <Lock s={s} say={say} online={!!meta && !meta.removed} onIn={(p) => { setMe(p.id); if (!location.hash && c.can(p.role, 'sell') === 'yes' && c.can(p.role, 'reports') !== 'yes') return; if (!location.hash && !(meta && c.planState(meta.plan) === 'off')) go('today') }} />
   else {
     const allowed = PAGES.filter((p) => !p[3] || c.can(me.role, p[3]) !== 'no')
     const page = allowed.find((p) => p[0] === hash)
     const Page = page?.[2]
-    const props = { s, me, say, approve, go, lock: () => setMe(null) }, owner = c.can(me.role, 'staff') === 'yes'
+    const props = { s, me, say, approve, go, lock: () => setMe(null), pages: allowed.filter((p) => p[5]) }, owner = c.can(me.role, 'staff') === 'yes'
     // Without an account a shop can be tried for the free days, counted from when this device first saw the price.
     const shut = meta ? c.planState(meta.plan) === 'off' : !!offer && Date.now() > offer.since + offer.trial * 864e5
-    view = Page ? <div className="office"><nav aria-label="Office"><Blob at={hash} /><b><Logo />Paynote</b><button className="open" onClick={() => go('')}>Till</button>{allowed.filter((x) => x[1]).map(([k, t]) => <button key={k} aria-current={k === hash ? 'page' : undefined} ref={k === hash ? (n) => { const v = n?.parentNode; if (v && v.scrollWidth > v.clientWidth) v.scrollLeft = n.offsetLeft - v.clientWidth / 2 + n.offsetWidth / 2 } : null} onClick={() => go(k)}>{t}</button>)}<button onClick={() => setMe(null)}>Lock</button></nav><main key={hash}><Page {...props} /></main></div> : shut ? <Gate {...props} owner={owner} offer={offer} /> : <Till {...props} />
+    view = Page ? <div className="office"><nav aria-label="Office"><Blob at={hash} /><b><Logo />Paynote</b>{c.can(me.role, 'sell') === 'yes' && <button className="open" onClick={() => go('')}><Icon d={I.sell} s={20} />Sell</button>}{allowed.filter((x) => x[1]).map(([k, t, , , pic]) => <button key={k} className={k === 'today' ? 'keep' : ''} aria-current={k === hash ? 'page' : undefined} ref={k === hash ? (n) => { const v = n?.parentNode; if (v && v.scrollWidth > v.clientWidth) v.scrollLeft = n.offsetLeft - v.clientWidth / 2 + n.offsetWidth / 2 } : null} onClick={() => go(k)}><Icon d={pic} s={20} />{t}</button>)}<button className="lockup" onClick={() => setMe(null)}><Icon d={I.lock} s={20} />Lock</button></nav><main key={hash}><Page {...props} /></main></div> : shut ? <Gate {...props} owner={owner} offer={offer} /> : <Till {...props} />
   }
   const net = meta && me && (meta.removed ? 'This device was removed from the shop' : meta.paused ? 'This shop is blocked. Contact Paynote. Sales stay saved on this device.' : online === false ? (waiting ? `Offline, ${waiting} to send` : 'Offline, selling still works') : '')
   const due = meta && me && hash !== 'plan' && ['soon', 'late'].includes(c.planState(meta.plan)) && c.can(me.role, 'staff') === 'yes' && planLine(meta.plan)

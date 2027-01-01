@@ -37,6 +37,6 @@ export function Install() {
     {!finished && here && prompt && <button className="btn full tall" onClick={go}>Install now</button>}
     {!finished && !(here && prompt) && (tab === 'computer' ? <>{here && device.macSafari ? <Steps of="mac" /> : <Steps of="computer" />}{!(here && device.macSafari) && <p className="aside">On a Mac you can also use Safari: File, then Add to Dock.</p>}</> : <Steps of={tab} />)}
     {!here && tab !== 'computer' && <div className="get-qr"><Qr text={`${location.origin}/install`} label="QR code for the install page" /><p><b>Scan with that phone’s camera</b> to open this page there.</p></div>}
-    <a className="btn white full" href="/">{has ? 'Back to the till' : 'Open Paynote in the browser'}</a>
+    <a className="btn white full" href="/">{has ? 'Back to Paynote' : 'Open Paynote in the browser'}</a>
   </main></div>
 }

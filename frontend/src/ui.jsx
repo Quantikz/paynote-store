@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { naira } from './core.js'
+import { naira, METHODS, payName, splitPays, whole } from './core.js'
 import { count, droplet, growIn, shrinkOut, slosh } from './motion.js'
 import { hashPin } from './store.js'
 
@@ -9,6 +9,9 @@ export const Icon = ({ d, s = 22 }) => (
 export const I = {
   scan: 'M4 7V5a1 1 0 0 1 1-1h2M17 4h2a1 1 0 0 1 1 1v2M20 17v2a1 1 0 0 1-1 1h-2M7 20H5a1 1 0 0 1-1-1v-2M8 8v8M12 8v8M16 8v8',
   x: 'M6 6l12 12M18 6L6 18', check: 'M5 12.5l4.500 4.500L19 7.500', lock: 'M6 11h12v9H6zM8.500 11V8a3.500 3.500 0 0 1 7 0v3',
+  home: 'M4 11l8-7 8 7M6 10v10h12V10M10 20v-5h4v5', sell: 'M3 4h3l2.500 11h9.500l2-8H7M9 20h.01M17 20h.01', receipt: 'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6',
+  goods: 'M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8', van: 'M12 4v11M7 10.500l5 5 5-5M4 20h16', people: 'M9 11a3.500 3.500 0 1 0 0-7 3.500 3.500 0 0 0 0 7M3 20a6 6 0 0 1 12 0M16 4.500a3.500 3.500 0 0 1 0 6.500M17.500 14.500A6 6 0 0 1 21 20',
+  cash: 'M3 7h18v10H3zM12 14.500a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5M6 10v.01M18 14v.01', staff: 'M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M4 21a8 8 0 0 1 16 0', gear: 'M4 7h9M19 7h1M4 17h1M11 17h9M16 9.500a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5M8 19.500a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5',
 }
 
 // The Paynote cart. The same drawing is in public/icon.svg and the icon PNGs.
@@ -56,7 +59,7 @@ export function Blob({ at }) {
 }
 
 // The selected pill's leading edge moves first and its tail catches up, like a droplet.
-export function Tabs({ items, value, onChange, dark, label }) {
+export function Tabs({ items, value, onChange, dark, label, names = (t) => t }) {
   const at = Math.max(0, items.indexOf(value))
   const prev = useRef(at)
   const right = at >= prev.current
@@ -69,7 +72,7 @@ export function Tabs({ items, value, onChange, dark, label }) {
     <div className={'tabs' + (dark ? ' dark' : '')}>
       <div ref={box} role="group" aria-label={label} style={{ gridTemplateColumns: `repeat(${n}, minmax(0, 1fr))`, minWidth: n > 4 ? n * 108 : 0 }}>
         <b style={{ left: `calc(5px + (100% - 10px) * ${at / n})`, right: `calc(5px + (100% - 10px) * ${(n - 1 - at) / n})`, transition: right ? `right ${fast}, left ${slow}` : `left ${fast}, right ${slow}` }} />
-        {items.map((t) => <button key={t} type="button" aria-pressed={t === value} onClick={() => onChange(t)}>{t}</button>)}
+        {items.map((t) => <button key={t} type="button" aria-pressed={t === value} onClick={() => onChange(t)}>{names(t)}</button>)}
       </div>
     </div>
   )
@@ -100,6 +103,18 @@ export const Field = ({ label, hint, ...p }) => (
 export const Stepper = ({ value, onDec, onInc, name }) => (
   <span className="stepper"><button type="button" aria-label={`Less ${name}`} onClick={onDec}>−</button><b>{value}</b><button type="button" aria-label={`More ${name}`} onClick={onInc}>+</button></span>
 )
+// One bill paid in several ways. Type an amount, or tap to put whatever is left on that one.
+export function SplitPay({ total, amounts, onChange, later }) {
+  const r = splitPays(amounts, total)
+  return <div className="split">
+    {METHODS.filter((m) => m !== 'Credit' || later || whole(amounts.Credit)).map((m) => <div className={'split-row' + (whole(amounts[m]) ? ' on' : '')} key={m}>
+      <label htmlFor={'sp-' + m}>{payName(m)}</label>
+      {r.left > 0 && <button type="button" onClick={() => onChange({ ...amounts, [m]: String(whole(amounts[m]) + r.left) })}>+ {naira(r.left)}</button>}
+      <input id={'sp-' + m} inputMode="numeric" placeholder="₦0" value={amounts[m] ?? ''} onChange={(e) => onChange({ ...amounts, [m]: e.target.value.replace(/\D/g, '').slice(0, 10) })} />
+    </div>)}
+    <p className={'split-sum' + (r.ok ? ' ok' : '')} role="status">{r.over ? `${naira(r.over)} too much. Only cash can be more than the total.` : r.left ? `${naira(r.left)} still to pay` : r.change ? `Complete. Give ${naira(r.change)} change` : 'Complete'}</p>
+  </div>
+}
 export const Photo = ({ p, size = 50 }) => (
   <span className="photo" style={{ width: size, height: size, background: p.tint }}>{p.img ? <img src={p.img} alt="" /> : <b style={{ fontSize: size * 0.4 }}>{p.name?.[0]?.toUpperCase()}</b>}</span>
 )

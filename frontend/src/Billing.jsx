@@ -59,7 +59,7 @@ export function PlanCard({ go }) {
 // Shown in place of the till. The rest of the shop stays open, so nobody is cut off from their own records.
 export function Gate({ s, say, go, lock, owner, offer }) {
   const { meta } = useStore()
-  return <div className="gate"><header className="bar"><h1><Logo />Paynote</h1><button className="pill" onClick={() => go('today')}>Office</button><button className="pill" onClick={lock}>Lock</button></header>
+  return <div className="gate"><header className="bar"><h1><Logo />Paynote</h1><button className="pill" onClick={() => go('today')}>Home</button><button className="pill" onClick={lock}>Lock</button></header>
     {!meta ? <section className="card"><h1>Create your account to keep selling</h1><p>You have used Paynote on this device for {offer.trial} days. With an account your shop is safe if this device is lost, and the first {offer.trial} days are free. After that it is {c.naira(offer.price)} a month.</p><button className="btn full tall" onClick={() => go('settings')}>Create account</button></section>
       : owner ? <><h1>Pay to keep selling</h1><Plan s={s} say={say} gate /></>
         : <section className="card"><h1>This till is waiting for payment</h1><p>Ask the owner to log in here and pay for Paynote. Selling starts again straight away, and nothing in the shop was lost.</p></section>}</div>
